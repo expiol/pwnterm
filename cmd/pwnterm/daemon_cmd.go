@@ -301,6 +301,7 @@ func runDaemonCmd(cmd *cobra.Command, args []string) error {
 		RetryPolicy:         app.EffectiveRetry,
 		ExtraTools:          app.MCPTools,
 		ProxyPrecheck:       app.ProxyPermissionPrecheck,
+		OnTrace:             app.RecordTrace,
 	})
 
 	authToken := strings.TrimSpace(daemonTokenFlag)
@@ -491,6 +492,7 @@ func runHubCmd(cmd *cobra.Command, args []string) error {
 		RetryPolicy:         app.EffectiveRetry,
 		ExtraTools:          app.MCPTools,
 		ProxyPrecheck:       app.ProxyPermissionPrecheck,
+		OnTrace:             app.RecordTrace,
 	})
 	bridge := notify.NewBridge(notify.Config{
 		Platform:       app.Platform(),

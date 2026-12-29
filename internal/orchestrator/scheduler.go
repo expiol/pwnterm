@@ -99,6 +99,9 @@ type Config struct {
 	// proxy allowlists, the global /proxy lock and ~/.pwnterm read/write blocks
 	// cannot be bypassed by the scheduler-owned canUse callback.
 	ProxyPrecheck func(ctx context.Context, toolName string, input json.RawMessage) (*types.PermissionDecision, error)
+	// OnTrace optionally forwards model request/response TraceEvents to the host
+	// trace log; when nil, Scheduler falls back to PWNTERM_TRACE_FILE if set.
+	OnTrace func(query.TraceEvent)
 }
 
 type runningTask struct {
@@ -108,12 +111,35 @@ type runningTask struct {
 	totalTurns atomic.Int32
 	done       chan struct{}
 
+	rootMu    sync.Mutex
+	rootRunID string
+
 	challengerMu                sync.Mutex
 	fruitlessBranches           int
 	completedBranches           int
 	lastChallengerAtBranchCount int
 	lastKnownFindings           int
 	findingsBaselineInit        bool
+}
+
+func (rt *runningTask) getRootRunID() string {
+	if rt == nil {
+		return ""
+	}
+	rt.rootMu.Lock()
+	defer rt.rootMu.Unlock()
+	return rt.rootRunID
+}
+
+func (rt *runningTask) setRootRunID(id string) {
+	if rt == nil || strings.TrimSpace(id) == "" {
+		return
+	}
+	rt.rootMu.Lock()
+	if rt.rootRunID == "" {
+		rt.rootRunID = strings.TrimSpace(id)
+	}
+	rt.rootMu.Unlock()
 }
 
 func (rt *runningTask) initFindingsBaseline(findings int) {
@@ -720,6 +746,11 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 		Title:  "主控 Planner 正在分析态势并编排假设分支",
 	})
 	plannerTiers := plannerSkillTiers(task, directives)
+	plannerTargets := s.targetsForRole(RolePlanner)
+	plannerRunID, parentRunID, recorder := s.startChildRun(
+		ctx, rt, task.ID, platform.RunKindPlanner, RolePlanner,
+		primaryTargetModel(plannerTargets), sessionID, "",
+	)
 
 	engine := query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:             s.cfg.Cwd,
@@ -727,6 +758,11 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 		MaxTurns:        0,
 		PerRunBudgetUSD: s.perAgentBudgetUSD(),
 		SessionID:       sessionID,
+		RunID:           plannerRunID,
+		ParentRunID:     parentRunID,
+		AgentRole:       RolePlanner,
+		Recorder:        recorder,
+		OnTrace:         s.emitTraceEvent,
 		WorkflowMode:    "analysis",
 		// The planner never had a permission callback (allow-all). Wire the
 		// host precheck here too so its Read/Glob/Grep cannot read the PwnTerm
@@ -738,7 +774,7 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 			Goal:   task.Goal,
 			Scope:  task.Scope,
 		},
-		ModelTargets: s.targetsForRole(RolePlanner),
+		ModelTargets: plannerTargets,
 		RetryPolicy:  s.retryPolicy(),
 		// The planner prompt is a fixed template; match current operator steering
 		// first and fall back to the task goal, so a specific subtask playbook is
@@ -760,7 +796,8 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 	if len(directives) > 0 {
 		userMsg = "Operator steering received:\n" + strings.Join(directives, "\n") + "\n\nUpdate and queue hypotheses accordingly."
 	}
-	_, err := engine.RunToCompletion(ctx, userMsg)
+	_, resMsg, err := engine.RunToCompletionResult(ctx, userMsg)
+	s.finalizeChildRun(plannerRunID, RolePlanner, "", "", "", engine, resMsg, err)
 	return err
 }
 
@@ -777,6 +814,11 @@ func (s *Scheduler) runChallengerPass(ctx context.Context, rt *runningTask, task
 		Title:  fmt.Sprintf("盲点挑战者 Challenger 正在审计 %d 个无果分支的因果盲区", fruitless),
 	})
 	challengerTiers := plannerSkillTiers(task, nil)
+	challengerTargets := s.targetsForRole(RoleChallenger)
+	challengerRunID, parentRunID, recorder := s.startChildRun(
+		ctx, rt, task.ID, platform.RunKindChallenger, RoleChallenger,
+		primaryTargetModel(challengerTargets), sessionID, "",
+	)
 
 	engine := query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:             s.cfg.Cwd,
@@ -784,6 +826,11 @@ func (s *Scheduler) runChallengerPass(ctx context.Context, rt *runningTask, task
 		MaxTurns:        0,
 		PerRunBudgetUSD: s.perAgentBudgetUSD(),
 		SessionID:       sessionID,
+		RunID:           challengerRunID,
+		ParentRunID:     parentRunID,
+		AgentRole:       RoleChallenger,
+		Recorder:        recorder,
+		OnTrace:         s.emitTraceEvent,
 		WorkflowMode:    "analysis",
 		CanUseTool:      s.challengerCanUse,
 		TaskContext: query.PromptTaskContext{
@@ -791,7 +838,7 @@ func (s *Scheduler) runChallengerPass(ctx context.Context, rt *runningTask, task
 			Goal:   task.Goal,
 			Scope:  task.Scope,
 		},
-		ModelTargets:  s.targetsForRole(RoleChallenger),
+		ModelTargets:  challengerTargets,
 		RetryPolicy:   s.retryPolicy(),
 		SkillSections: schedulerSkillSections(challengerTiers),
 		DynamicSections: func() []string {
@@ -809,7 +856,8 @@ func (s *Scheduler) runChallengerPass(ctx context.Context, rt *runningTask, task
 	})
 
 	userMsg := "Audit search_worker_traces and the Live Situation Board's Falsified / Stalled Dead-Ends for: (1) unverified assumptions about backend tech or filters without source/header proof, (2) contradictions between raw worker tool traces and recorded conclusions, and (3) over-generalized negative tests (testing one parameter/route and ruling out the whole surface). If a concrete blindspot exists, queue 1-2 orthogonal counter-hypotheses with propose_hypothesis (and record key constraints with memory_note if helpful); otherwise do not queue duplicate hypotheses."
-	_, err := engine.RunToCompletion(ctx, userMsg)
+	_, resMsg, err := engine.RunToCompletionResult(ctx, userMsg)
+	s.finalizeChildRun(challengerRunID, RoleChallenger, "", "", "", engine, resMsg, err)
 	return err
 }
 
@@ -1019,6 +1067,12 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 		return &types.PermissionDecision{Behavior: types.PermissionBehaviorAllow}, nil
 	}
 
+	workerTargets := s.targetsForRole(RoleWorker)
+	workerRunID, parentRunID, recorder := s.startChildRun(
+		parentCtx, rt, task.ID, platform.RunKindWorker, RoleWorker,
+		primaryTargetModel(workerTargets), sessionID, hyp.ID,
+	)
+
 	engine := query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:                s.cfg.Cwd,
 		Tools:              workerTools,
@@ -1026,13 +1080,19 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 		ConcludeOnMaxTurns: true,
 		PerRunBudgetUSD:    s.perAgentBudgetUSD(),
 		SessionID:          sessionID,
+		RunID:              workerRunID,
+		ParentRunID:        parentRunID,
+		AgentRole:          RoleWorker,
+		HypothesisID:       hyp.ID,
+		Recorder:           recorder,
+		OnTrace:            s.emitTraceEvent,
 		CanUseTool:         canUse,
 		TaskContext: query.PromptTaskContext{
 			TaskID: task.ID,
 			Goal:   task.Goal,
 			Scope:  task.Scope,
 		},
-		ModelTargets: s.targetsForRole(RoleWorker),
+		ModelTargets: workerTargets,
 		RetryPolicy:  s.retryPolicy(),
 		// Workers execute a hypothesis title template; match the hypothesis
 		// title, operator note and rationale first and fall back to the task
@@ -1075,19 +1135,21 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 	})
 
 	workerPrompt := fmt.Sprintf("Execute hypothesis %s (%s). Verify or falsify within authorized scope and record outcome with update_hypothesis.", hyp.ID, hyp.Title)
-	summary, runErr := engine.RunToCompletion(workerCtx, workerPrompt)
+	summary, resMsg, runErr := engine.RunToCompletionResult(workerCtx, workerPrompt)
 
 	abortMu.Lock()
 	abortedWhy := abortReason
 	abortMu.Unlock()
 
 	if errors.Is(abortedWhy, errBranchFrozen) {
+		s.finalizeChildRun(workerRunID, RoleWorker, hyp.ID, platform.RunStatusWaitingApproval, platform.ResultSubtypeNeedsOperator, engine, resMsg, abortedWhy)
 		// Frozen cleanly in WAITING_APPROVAL; worker slot is now free!
 		return
 	}
 
 	latest, gerr := store.GetHypothesis(context.Background(), hyp.ID)
 	if gerr != nil {
+		s.finalizeChildRun(workerRunID, RoleWorker, hyp.ID, "", "", engine, resMsg, runErr)
 		return
 	}
 	if errors.Is(abortedWhy, errBranchStagnant) {
@@ -1099,6 +1161,7 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 		latest.Conclusion = prefixObservationOnlyConclusion(latest.Conclusion)
 		_, _ = store.UpdateHypothesis(context.Background(), latest)
 		s.recordBranchCompletion(rt, task.ID, latest.Status)
+		s.finalizeChildRun(workerRunID, RoleWorker, hyp.ID, platform.RunStatusPartial, "stalled", engine, resMsg, abortedWhy)
 		s.emit(Event{
 			Kind:         EventBranchStalled,
 			TaskID:       task.ID,
@@ -1122,6 +1185,7 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 		}
 		_, _ = store.UpdateHypothesis(context.Background(), latest)
 	}
+	s.finalizeChildRun(workerRunID, RoleWorker, hyp.ID, "", string(latest.Status), engine, resMsg, runErr)
 	if latest.Status == platform.HypothesisVerified || latest.Status == platform.HypothesisFalsified || latest.Status == platform.HypothesisStalled {
 		s.recordBranchCompletion(rt, task.ID, latest.Status)
 	}

@@ -344,9 +344,21 @@ func (r *storeRunRecorder) FindIdempotentResult(ctx context.Context, runID, idem
 	return ev.Data, false, true, nil
 }
 
+func (r *storeRunRecorder) taskIDForRun(ctx context.Context, runID string) string {
+	if r != nil && r.store != nil && strings.TrimSpace(runID) != "" {
+		if run, err := r.store.GetRun(ctx, runID); err == nil && strings.TrimSpace(run.TaskID) != "" {
+			return strings.TrimSpace(run.TaskID)
+		}
+	}
+	if r != nil && r.app != nil {
+		return r.app.activeTaskID()
+	}
+	return ""
+}
+
 func (r *storeRunRecorder) OnToolIntent(ctx context.Context, runID, toolUseID, toolName, sideEffectKind, idempotencyKey, inputHash string, rawInput json.RawMessage) (query.CapturedToolSideEffect, error) {
 	var capOut query.CapturedToolSideEffect
-	taskID := r.app.activeTaskID()
+	taskID := r.taskIDForRun(ctx, runID)
 	if taskID == "" {
 		return capOut, nil
 	}
@@ -396,7 +408,7 @@ func (r *storeRunRecorder) OnToolCompleted(ctx context.Context, runID, attemptID
 		r.app.observeToolOutputForTaint(ctx, toolName, rawOutput)
 	}
 
-	taskID := r.app.activeTaskID()
+	taskID := r.taskIDForRun(ctx, runID)
 	if taskID != "" && len(rawOutput) > coldArtifactThreshold {
 		if art, aerr := r.store.SaveArtifact(ctx, platform.Artifact{
 			TaskID:           taskID,
@@ -555,8 +567,82 @@ func (a *App) finalizeRunResult(res *query.ResultMessage) {
 			}
 		}
 	}
-	usageBytes, _ := json.Marshal(a.queryEngine.UsageSnapshot())
-	_ = store.UpdateRunStatus(context.Background(), runID, status, subtype, errText, string(usageBytes), nil)
+	var usage query.Usage
+	var ownUsage query.Usage
+	var childUsage query.Usage
+	var cost query.CostState
+	var childCost query.CostState
+	var childRuns, compactions, numTurns int
+	var apiDur int64
+	var activeSkills []string
+	var stickySkill bool
+	if a.queryEngine != nil {
+		usage = a.queryEngine.UsageSnapshot()
+		ownUsage = a.queryEngine.OwnUsageSnapshot()
+		childUsage, childCost, childRuns, _ = a.queryEngine.ChildrenUsageSnapshot()
+		cost = a.queryEngine.CostSnapshot()
+		apiDur = a.queryEngine.APIDurationMsSnapshot()
+		numTurns = a.queryEngine.NumTurnsSnapshot()
+		compactions = a.queryEngine.CompactionCountSnapshot()
+		activeSkills, stickySkill = a.queryEngine.ActiveSkillsSnapshot()
+	}
+	var durationMs int64
+	if res != nil {
+		durationMs = res.DurationMs
+		if res.DurationApiMs > apiDur {
+			apiDur = res.DurationApiMs
+		}
+		if res.NumTurns > numTurns {
+			numTurns = res.NumTurns
+		}
+		if res.TotalCostUsd > cost.TotalUSD {
+			cost.TotalUSD = res.TotalCostUsd
+		}
+		if res.TotalCostCny > cost.TotalCNY {
+			cost.TotalCNY = res.TotalCostCny
+		}
+	}
+	usagePayload := map[string]any{
+		"agent_role":       "main",
+		"status":           status,
+		"subtype":          subtype,
+		"num_turns":        numTurns,
+		"duration_ms":      durationMs,
+		"duration_api_ms":  apiDur,
+		"total_cost_usd":   cost.TotalUSD,
+		"total_cost_cny":   cost.TotalCNY,
+		"compaction_count": compactions,
+		"usage":            usage,
+	}
+	if childRuns > 0 {
+		usagePayload["child_runs"] = childRuns
+		usagePayload["own_usage"] = ownUsage
+		usagePayload["children_usage"] = childUsage
+		usagePayload["children_cost_usd"] = childCost.TotalUSD
+		if childCost.TotalCNY > 0 {
+			usagePayload["children_cost_cny"] = childCost.TotalCNY
+		}
+	}
+	if len(activeSkills) > 0 {
+		usagePayload["active_skills"] = activeSkills
+		if stickySkill {
+			usagePayload["sticky_skill"] = true
+		}
+	}
+	if errText != "" {
+		usagePayload["error"] = errText
+	}
+	usageJSON := mustJSONString(usagePayload)
+	_, _ = store.AppendRunEvent(context.Background(), platform.RunEvent{
+		RunID:           runID,
+		Type:            platform.RunEventFinished,
+		Trust:           platform.TrustSystem,
+		StopReason:      subtype,
+		SurfaceOp:       platform.SurfaceOpMetaOnly,
+		DecisionContext: usageJSON,
+		Data:            usageJSON,
+	})
+	_ = store.UpdateRunStatus(context.Background(), runID, status, subtype, errText, usageJSON, nil)
 	if a.config != nil && a.config.PrintMode {
 		a.releaseRunLease()
 	}
@@ -1135,6 +1221,11 @@ func (a *App) runIDForTask(ctx context.Context, taskID string, allowCreate bool)
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if scopeRunID := strings.TrimSpace(tools.ProxyRunScopeFrom(ctx).RunID); scopeRunID != "" {
+		if run, gerr := store.GetRun(ctx, scopeRunID); gerr == nil && run.TaskID == taskID {
+			return scopeRunID
+		}
 	}
 	if id := a.currentRunID(); id != "" {
 		if run, gerr := store.GetRun(ctx, id); gerr == nil && run.TaskID == taskID {

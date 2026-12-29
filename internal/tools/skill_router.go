@@ -171,6 +171,19 @@ func IsAutoLoadedSkillSection(section string) bool {
 	return strings.HasPrefix(section, AutoLoadedSkillSectionPrefix)
 }
 
+// AutoLoadedSkillName extracts the canonical skill name from an auto-loaded
+// SKILL.md prompt section, returning "" when section is not an auto-loaded skill.
+func AutoLoadedSkillName(section string) string {
+	if !IsAutoLoadedSkillSection(section) {
+		return ""
+	}
+	rest := strings.TrimPrefix(section, AutoLoadedSkillSectionPrefix)
+	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+		rest = rest[:nl]
+	}
+	return strings.TrimSpace(rest)
+}
+
 // isBugHuntPlaybook reports whether a skill is one of the trigger-only
 // bug-hunt playbooks. Custom operator skills keep their normal catalog entry
 // unless they intentionally adopt the bughunt-* prefix.

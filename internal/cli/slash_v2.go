@@ -140,8 +140,16 @@ func (a *App) runsCommand(_ []string) string {
 		if sub == "" {
 			sub = "-"
 		}
-		fmt.Fprintf(&b, "- %s  status=%s  subtype=%s  model=%s  task=%s  updated=%s\n",
-			r.ID, r.Status, sub, r.ModelID, emptyDash(r.TaskID), r.UpdatedAt.Format("2006-01-02 15:04:05"))
+		kind := r.Kind
+		if kind == "" {
+			kind = platform.RunKindMain
+		}
+		parentSuffix := ""
+		if strings.TrimSpace(r.ParentRunID) != "" {
+			parentSuffix = "  parent=" + r.ParentRunID
+		}
+		fmt.Fprintf(&b, "- %s  kind=%s  status=%s  subtype=%s  model=%s  task=%s%s  updated=%s\n",
+			r.ID, kind, r.Status, sub, r.ModelID, emptyDash(r.TaskID), parentSuffix, r.UpdatedAt.Format("2006-01-02 15:04:05"))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

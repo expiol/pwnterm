@@ -28,23 +28,27 @@ func IsTerminalAgentRunStatus(status AgentRunStatus) bool {
 // their owning snapshot's runtime when that snapshot is assembled.
 type AgentRun struct {
 	ID           string `json:"id"`
+	DurableRunID string `json:"durableRunId,omitempty"`
+	ParentRunID  string `json:"parentRunId,omitempty"`
 	RuntimeID    string `json:"runtimeId,omitempty"`
 	ParentTaskID string `json:"parentTaskId,omitempty"`
 	IssueKey     string `json:"issueKey,omitempty"`
 	TaskID       string `json:"taskId,omitempty"`
 	// ProxyProfile is the run-level egress proxy profile pinned by
 	// Agent/browser_agent and inherited by every child network tool call.
-	ProxyProfile  string         `json:"proxyProfile,omitempty"`
-	Title         string         `json:"title"`
-	Status        AgentRunStatus `json:"status"`
-	Background    bool           `json:"background,omitempty"`
-	CurrentTool   string         `json:"currentTool,omitempty"`
-	CurrentInput  string         `json:"currentInput,omitempty"`
-	ToolUseCount  int            `json:"toolUseCount,omitempty"`
-	TokenCount    int            `json:"tokenCount,omitempty"`
-	Error         string         `json:"error,omitempty"`
-	ResultSummary string         `json:"resultSummary,omitempty"`
-	StartedAt     time.Time      `json:"startedAt"`
-	UpdatedAt     time.Time      `json:"updatedAt"`
-	EndedAt       *time.Time     `json:"endedAt,omitempty"`
+	ProxyProfile    string         `json:"proxyProfile,omitempty"`
+	Title           string         `json:"title"`
+	Status          AgentRunStatus `json:"status"`
+	Background      bool           `json:"background,omitempty"`
+	CurrentTool     string         `json:"currentTool,omitempty"`
+	CurrentInput    string         `json:"currentInput,omitempty"`
+	ToolUseCount    int            `json:"toolUseCount,omitempty"`
+	TokenCount      int            `json:"tokenCount,omitempty"`
+	CacheReadTokens int            `json:"cacheReadTokens,omitempty"`
+	CostUSD         float64        `json:"costUsd,omitempty"`
+	Error           string         `json:"error,omitempty"`
+	ResultSummary   string         `json:"resultSummary,omitempty"`
+	StartedAt       time.Time      `json:"startedAt"`
+	UpdatedAt       time.Time      `json:"updatedAt"`
+	EndedAt         *time.Time     `json:"endedAt,omitempty"`
 }

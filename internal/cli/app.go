@@ -531,24 +531,23 @@ func (a *App) configureTrace(layout storage.Layout) {
 
 func (a *App) recordTrace(ev query.TraceEvent) {
 	a.traceMu.Lock()
-	defer a.traceMu.Unlock()
-	if a.tracePath == "" {
+	path := a.tracePath
+	a.traceMu.Unlock()
+	if path == "" {
 		return
 	}
-	line, err := json.Marshal(ev)
-	if err != nil {
+	if err := query.WriteTraceEventFile(path, ev); err != nil {
+		fmt.Fprintf(os.Stderr, "[trace] trace write failed: %v\n", err)
+	}
+}
+
+// RecordTrace appends a privacy-preserving model request/response TraceEvent
+// when PWNTERM_TRACE_FILE or --debug request tracing is active.
+func (a *App) RecordTrace(ev query.TraceEvent) {
+	if a == nil {
 		return
 	}
-	f, err := os.OpenFile(a.tracePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "[trace] cannot append trace: %v\n", err)
-		return
-	}
-	_, werr := f.Write(append(line, '\n'))
-	cerr := f.Close()
-	if werr != nil || cerr != nil {
-		fmt.Fprintf(os.Stderr, "[trace] trace write failed: %v %v\n", werr, cerr)
-	}
+	a.recordTrace(ev)
 }
 
 // reloadRuntime resolves effective provider/model/prompt settings and rebuilds
@@ -1054,6 +1053,18 @@ func (a *App) bindTask(taskID string) error {
 	a.task = &task
 	a.taskMu.Unlock()
 	a.config.TaskID = task.ID
+	if prev != nil && prev.ID != task.ID {
+		// Switching to a different engagement task closes out the previous task's
+		// run lease binding so the next prompt starts a clean run for task.ID.
+		a.releaseRunLease()
+		a.runMu.Lock()
+		a.activeRunID = ""
+		a.runMu.Unlock()
+	} else if curRunID := a.currentRunID(); curRunID != "" && a.platform != nil && a.platform.Store() != nil {
+		// If the active run started unbound (Turn-0) and bound an engagement mid-run
+		// via configure_engagement, adopt the run and its JSONL rollout onto task.ID.
+		_, _ = a.platform.Store().BindRunToTask(context.Background(), curRunID, task.ID)
+	}
 	// Task binding changed: kill adapter sessions no longer authorized for the
 	// newly bound task. Re-authorization launches lazily on the next turn.
 	a.reconcilePluginMCP()

@@ -27,6 +27,7 @@ const (
 	RunKindMain       = "main"
 	RunKindWorker     = "worker"
 	RunKindPlanner    = "planner"
+	RunKindChallenger = "challenger"
 	RunKindSubagent   = "subagent"
 	RunKindVerifier   = "verifier"
 	RunKindBackground = "background"
@@ -227,12 +228,29 @@ func (s *Store) GetRun(ctx context.Context, runID string) (Run, error) {
 }
 
 func (s *Store) LatestRun(ctx context.Context, taskID string) (Run, error) {
-	query := `SELECT id, task_id, parent_run_id, forked_from_seq, kind, status,
+	t := strings.TrimSpace(taskID)
+	baseSelect := `SELECT id, task_id, parent_run_id, forked_from_seq, kind, status,
 		result_subtype, model_id, prompt_profile, prompt_hash, roe_hash, checkpoint_id, resume_after,
 		world_rev, budget_json, usage_json, error_text, created_at, updated_at, ended_at
 		FROM runs`
+	// Prefer top-level main session runs so crash recovery (`--resume`) and `/why`
+	// never accidentally pick a completed sub-agent or DAG branch worker run.
+	mainQuery := baseSelect + ` WHERE kind = ?`
+	mainArgs := []any{RunKindMain}
+	if t != "" {
+		mainQuery += ` AND task_id = ?`
+		mainArgs = append(mainArgs, t)
+	}
+	mainQuery += ` ORDER BY updated_at DESC, created_at DESC LIMIT 1`
+	if r, err := scanRun(s.ReadDB().QueryRowContext(ctx, mainQuery, mainArgs...)); err == nil {
+		return r, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return Run{}, err
+	}
+
+	query := baseSelect
 	var args []any
-	if t := strings.TrimSpace(taskID); t != "" {
+	if t != "" {
 		query += ` WHERE task_id = ?`
 		args = append(args, t)
 	}
@@ -243,6 +261,71 @@ func (s *Store) LatestRun(ctx context.Context, taskID string) (Run, error) {
 		return Run{}, ErrNotFound
 	}
 	return r, err
+}
+
+// ListChildRuns returns direct child runs (sub-agents, planner/worker passes)
+// spawned under parentRunID in chronological order.
+func (s *Store) ListChildRuns(ctx context.Context, parentRunID string) ([]Run, error) {
+	parentRunID = strings.TrimSpace(parentRunID)
+	if parentRunID == "" {
+		return nil, nil
+	}
+	rows, err := s.ReadDB().QueryContext(ctx, `SELECT id, task_id, parent_run_id, forked_from_seq, kind, status,
+		result_subtype, model_id, prompt_profile, prompt_hash, roe_hash, checkpoint_id, resume_after,
+		world_rev, budget_json, usage_json, error_text, created_at, updated_at, ended_at
+		FROM runs WHERE parent_run_id = ? ORDER BY created_at ASC, id ASC`, parentRunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// BindRunToTask attaches an initially unbound durable run (`task_id = ''`) to
+// taskID when an engagement is created or bound mid-run (e.g. Turn-1
+// `configure_engagement`), and migrates any pre-existing GlobalRunsDir() JSONL
+// rollout files into the engagement's `sessions/` directory. Runs already bound
+// to another task are never stolen.
+func (s *Store) BindRunToTask(ctx context.Context, runID, taskID string) (bool, error) {
+	runID = strings.TrimSpace(runID)
+	taskID = strings.TrimSpace(taskID)
+	if runID == "" || taskID == "" {
+		return false, nil
+	}
+	now := time.Now().UTC()
+	bound := false
+	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE runs SET task_id = ?, updated_at = ? WHERE id = ? AND task_id = ''`,
+			taskID, ms(now), runID)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		bound = n > 0
+		return nil
+	})
+	if err != nil || !bound {
+		return false, err
+	}
+	for _, suffix := range []string{".events.jsonl", ".checkpoints.jsonl"} {
+		targetPath, perr := s.runRolloutWritePath(ctx, taskID, runID, suffix)
+		if perr != nil || targetPath == "" {
+			continue
+		}
+		mu := s.lockForPath(targetPath)
+		mu.Lock()
+		_ = s.adoptUnboundRunFileUnlocked(targetPath)
+		mu.Unlock()
+	}
+	return true, nil
 }
 
 func (s *Store) ListRuns(ctx context.Context, taskID string, limit int) ([]Run, error) {

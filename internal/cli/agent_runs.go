@@ -195,6 +195,23 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		subModel = subTargets[0].Model
 	}
 
+	parentRunID := a.parentRunIDForSubAgent(runCtx, traceTaskID)
+	durableSubRunID := a.createSubAgentDurableRun(runCtx, run, traceTaskID, parentRunID, subModel)
+	if durableSubRunID != "" {
+		scope := tools.ProxyRunScopeFrom(runCtx)
+		scope.RunID = durableSubRunID
+		runCtx = tools.WithProxyRunScope(runCtx, scope)
+	}
+	run.DurableRunID = durableSubRunID
+	run.ParentRunID = parentRunID
+	if a.agentRuns != nil {
+		a.agentRuns.Update(runID, func(r *types.AgentRun) {
+			r.DurableRunID = durableSubRunID
+			r.ParentRunID = parentRunID
+		})
+	}
+
+	var childEngine *query.QueryEngine
 	engine := query.NewQueryEngine(query.QueryEngineConfig{
 		Cwd:                  a.config.Cwd,
 		Tools:                subVisible(),
@@ -210,6 +227,11 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 		HookRegistry:         a.hookRegistry,
 		CanUseTool:           a.canUseTool,
 		SessionID:            runSessionID,
+		RunID:                durableSubRunID,
+		ParentRunID:          parentRunID,
+		AgentRole:            "subagent",
+		Recorder:             a.activeRunRecorder(),
+		TaskContext:          subPromptTaskContext(currentTask),
 		PromptStyle:          string(a.style),
 		WorkflowMode:         workflow,
 		ContextWindowTokens:  a.effective.ContextWindow,
@@ -238,8 +260,14 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 			if a.agentRuns == nil {
 				return
 			}
+			var costUSD float64
+			if childEngine != nil {
+				costUSD = childEngine.CostSnapshot().TotalUSD
+			}
 			a.agentRuns.Update(runID, func(r *types.AgentRun) {
-				r.TokenCount = u.InputTokens + u.OutputTokens
+				r.TokenCount = u.ContextTokens()
+				r.CacheReadTokens = u.CacheReadInputTokens
+				r.CostUSD = costUSD
 			})
 		},
 		GetAppState: func() *types.AppState {
@@ -250,13 +278,209 @@ func (a *App) runSubAgent(ctx context.Context, req tools.AgentRunRequest, agentP
 			return appState
 		},
 	})
+	childEngine = engine
 
-	result, err := engine.RunToCompletion(runCtx, agentPrompt)
+	result, resMsg, err := engine.RunToCompletionResult(runCtx, agentPrompt)
 	if err == nil {
 		result, err = tools.ValidateAgentOutput(result)
 	}
+	a.rollupAndFinalizeSubAgentRun(runID, durableSubRunID, parentRunID, traceTaskID, subModel, engine, resMsg, result, err, ctx)
 	a.finishAgentRun(runID, result, err, ctx)
 	return result, err
+}
+
+func subPromptTaskContext(currentTask *platform.Task) query.PromptTaskContext {
+	if currentTask == nil {
+		return query.PromptTaskContext{}
+	}
+	return query.PromptTaskContext{
+		TaskID: currentTask.ID,
+		Goal:   currentTask.Goal,
+		Scope:  append([]string(nil), currentTask.Scope...),
+	}
+}
+
+func (a *App) parentRunIDForSubAgent(ctx context.Context, traceTaskID string) string {
+	if a == nil {
+		return ""
+	}
+	cur := a.currentRunID()
+	if a.platform == nil || a.platform.Store() == nil {
+		return cur
+	}
+	store := a.platform.Store()
+	if cur != "" {
+		if traceTaskID == "" || traceTaskID == a.activeTaskID() {
+			return cur
+		}
+		if run, err := store.GetRun(ctx, cur); err == nil && (run.TaskID == "" || run.TaskID == traceTaskID) {
+			return cur
+		}
+	}
+	if traceTaskID != "" {
+		if latest, err := store.LatestRun(ctx, traceTaskID); err == nil && latest.Kind == platform.RunKindMain {
+			return latest.ID
+		}
+	}
+	return ""
+}
+
+func (a *App) createSubAgentDurableRun(ctx context.Context, agentRun types.AgentRun, taskID, parentRunID, defaultModel string) string {
+	if a == nil || a.platform == nil || a.platform.Store() == nil {
+		return ""
+	}
+	store := a.platform.Store()
+	roeHash := ""
+	if strings.TrimSpace(taskID) != "" {
+		if rv, err := store.GetActiveRoE(ctx, taskID); err == nil {
+			roeHash = rv.Hash
+		}
+	}
+	prof := prompt.ResolveProfile(a.effectivePromptProfile(), a.effective.ProviderID, a.effective.BaseURL, defaultModel)
+	created, err := store.CreateRun(ctx, platform.Run{
+		TaskID:        taskID,
+		ParentRunID:   parentRunID,
+		Kind:          platform.RunKindSubagent,
+		Status:        platform.RunStatusRunning,
+		ModelID:       defaultModel,
+		PromptProfile: string(prof.ID),
+		RoEHash:       roeHash,
+	})
+	if err != nil {
+		return ""
+	}
+	startData := mustJSONString(map[string]any{
+		"agent_role":    "subagent",
+		"agent_run_id":  agentRun.ID,
+		"title":         agentRun.Title,
+		"background":    agentRun.Background,
+		"model":         defaultModel,
+		"profile":       string(prof.ID),
+		"task_id":       taskID,
+		"parent_run_id": parentRunID,
+	})
+	_, _ = store.AppendRunEvent(ctx, platform.RunEvent{
+		RunID:           created.ID,
+		Type:            platform.RunEventStarted,
+		Trust:           platform.TrustSystem,
+		SurfaceOp:       platform.SurfaceOpMetaOnly,
+		DecisionContext: startData,
+		Data:            startData,
+	})
+	return created.ID
+}
+
+func (a *App) rollupAndFinalizeSubAgentRun(
+	agentRunID, durableRunID, parentRunID, taskID, subModel string,
+	childEngine *query.QueryEngine,
+	resMsg query.ResultMessage,
+	_ string,
+	runErr error,
+	parentCtx context.Context,
+) {
+	if childEngine == nil {
+		return
+	}
+	subUsage := childEngine.UsageSnapshot()
+	subCost := childEngine.CostSnapshot()
+	apiDur := childEngine.APIDurationMsSnapshot()
+	if resMsg.DurationApiMs > apiDur {
+		apiDur = resMsg.DurationApiMs
+	}
+	if resMsg.TotalCostUsd > subCost.TotalUSD {
+		subCost.TotalUSD = resMsg.TotalCostUsd
+		subCost.Tracked = true
+	}
+	if resMsg.TotalCostCny > subCost.TotalCNY {
+		subCost.TotalCNY = resMsg.TotalCostCny
+		subCost.Tracked = true
+	}
+
+	if a.agentRuns != nil {
+		a.agentRuns.Update(agentRunID, func(r *types.AgentRun) {
+			r.TokenCount = subUsage.ContextTokens()
+			r.CacheReadTokens = subUsage.CacheReadInputTokens
+			r.CostUSD = subCost.TotalUSD
+		})
+	}
+
+	// Roll child usage and cost into the parent session engine when the sub-agent
+	// executed for the active session/task (never fold an explicit cross-task
+	// sub-agent run into an unrelated active task's run totals).
+	if a.queryEngine != nil && (taskID == "" || taskID == a.activeTaskID()) {
+		a.queryEngine.RecordChildRunUsage(subUsage, subCost, apiDur)
+	}
+
+	if a.platform == nil || a.platform.Store() == nil || strings.TrimSpace(durableRunID) == "" {
+		return
+	}
+	store := a.platform.Store()
+	status := platform.RunStatusCompleted
+	subtype := resMsg.Subtype
+	if subtype == "" {
+		subtype = "success"
+	}
+	errText := ""
+	if runErr != nil {
+		errText = runErr.Error()
+		switch {
+		case (parentCtx != nil && parentCtx.Err() != nil) || resMsg.Subtype == "interrupted":
+			status = platform.RunStatusInterrupted
+			if subtype == "success" {
+				subtype = "interrupted"
+			}
+		case resMsg.Subtype == platform.ResultSubtypeRefused:
+			status = platform.RunStatusRefused
+		case resMsg.Subtype == platform.ResultSubtypeBlocked:
+			status = platform.RunStatusBlocked
+		case resMsg.Subtype == platform.ResultSubtypeNeedsOperator:
+			status = platform.RunStatusNeedsOperator
+		default:
+			status = platform.RunStatusFailed
+		}
+	}
+
+	numTurns := childEngine.NumTurnsSnapshot()
+	if resMsg.NumTurns > numTurns {
+		numTurns = resMsg.NumTurns
+	}
+	activeSkills, stickySkill := childEngine.ActiveSkillsSnapshot()
+	summaryPayload := map[string]any{
+		"agent_role":       "subagent",
+		"agent_run_id":     agentRunID,
+		"parent_run_id":    parentRunID,
+		"task_id":          taskID,
+		"model":            subModel,
+		"status":           status,
+		"subtype":          subtype,
+		"num_turns":        numTurns,
+		"duration_ms":      resMsg.DurationMs,
+		"duration_api_ms":  apiDur,
+		"total_cost_usd":   subCost.TotalUSD,
+		"total_cost_cny":   subCost.TotalCNY,
+		"compaction_count": childEngine.CompactionCountSnapshot(),
+		"usage":            subUsage,
+	}
+	if len(activeSkills) > 0 {
+		summaryPayload["active_skills"] = activeSkills
+		if stickySkill {
+			summaryPayload["sticky_skill"] = true
+		}
+	}
+	if errText != "" {
+		summaryPayload["error"] = errText
+	}
+	summaryJSON := mustJSONString(summaryPayload)
+	_, _ = store.AppendRunEvent(context.Background(), platform.RunEvent{
+		RunID:           durableRunID,
+		Type:            platform.RunEventFinished,
+		Trust:           platform.TrustSystem,
+		StopReason:      subtype,
+		SurfaceOp:       platform.SurfaceOpMetaOnly,
+		DecisionContext: summaryJSON,
+		Data:            summaryJSON,
+	})
+	_ = store.UpdateRunStatus(context.Background(), durableRunID, status, subtype, errText, summaryJSON, nil)
 }
 
 // recordSubAgentToolTrace persists a best-effort, redacted summary of one
