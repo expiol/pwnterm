@@ -167,6 +167,7 @@ type App struct {
 	webScheduler     *orchestrator.Scheduler
 	hubClient        *daemon.RuntimeClient
 	liveBuffer       *daemon.LiveTranscriptBuffer
+	liveHydrated     bool
 	remoteInputCh    chan remoteInputMsg
 	remoteApprovalCh chan string
 

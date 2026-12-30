@@ -83,6 +83,8 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
   see [REMOTE-SESSION.md](REMOTE-SESSION.md).
 - The headless daemon now exposes the server itself as a local brain node and
   Live CLI; see [LOCAL-NODE.md](LOCAL-NODE.md).
+- Live CLI and terminal CLI now share the durable `RunEvent` transcript source;
+  see [TRANSCRIPT-UNIFICATION.md](TRANSCRIPT-UNIFICATION.md).
 - SSH is key-only (`PasswordAuthentication no`, root `without-password`).
 - `safety.log`: no new alerts; no SRC queue is auto-started.
 

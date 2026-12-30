@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.11.2] - 2026-12-30
+
+### Changed
+
+- Unified the Web `/remote` Live CLI transcript with the durable CLI `RunEvent` log. `LiveTurnEntry` is now a display projection of `RunEvent` history, not a separate persistent format; the in-memory `LiveTranscriptBuffer` is a live tail that hydrates from recent run events on daemon restart.
+- Added `pwnterm runs show <run-id>` to render one run's transcript from the same `RunEvent` projection used by the Web CLI.
+
+### Fixed
+
+- Headless Live CLI turns now create/finalize a durable run and clear the active run afterward, so they no longer leave `runs.status=running` after the assistant finishes.
+- After a daemon restart, the local Live CLI transcript is rebuilt from recent `RunEvent` logs, so page refresh/restart no longer loses the server's own CLI history.
+
 ## [3.11.1] - 2026-12-30
 
 ### Fixed

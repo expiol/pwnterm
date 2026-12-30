@@ -41,7 +41,56 @@ func (a *App) ensureLiveBuffer() *daemon.LiveTranscriptBuffer {
 		}
 		a.liveBuffer = daemon.NewLiveTranscriptBuffer(rtID, 180)
 	}
+	if !a.liveHydrated && a.platform != nil {
+		a.liveHydrated = true
+		a.liveBuffer.Restore(a.loadPersistedLiveTranscript())
+	}
 	return a.liveBuffer
+}
+
+// loadPersistedLiveTranscript rebuilds the live CLI view from durable RunEvent
+// logs. The memory buffer is only a live tail; the RunEvent stream remains the
+// source of truth across daemon restarts.
+func (a *App) loadPersistedLiveTranscript() []daemon.LiveTurnEntry {
+	if a == nil || a.platform == nil || a.platform.Store() == nil {
+		return nil
+	}
+	ctx := context.Background()
+	store := a.platform.Store()
+	taskID := a.activeTaskID()
+	if taskID == "" {
+		// No task is bound yet (daemon just restarted). Anchor the live
+		// transcript to the task of the most recent main run instead of mixing
+		// unrelated tasks into one runtime view.
+		if latest, lerr := store.ListRuns(ctx, "", 1); lerr == nil && len(latest) > 0 {
+			taskID = latest[0].TaskID
+		}
+	}
+	runs, err := store.ListRuns(ctx, taskID, 20)
+	if err != nil || len(runs) == 0 {
+		return nil
+	}
+	var entries []daemon.LiveTurnEntry
+	// ListRuns is newest-first; replay oldest-to-newest so the transcript keeps
+	// its natural timeline.
+	for i := len(runs) - 1; i >= 0; i-- {
+		run := runs[i]
+		if run.Kind != platform.RunKindMain {
+			continue
+		}
+		events, eerr := store.ListRunEvents(ctx, run.ID, 1, 0)
+		if eerr != nil || len(events) == 0 {
+			continue
+		}
+		issueKey := ""
+		if task, terr := store.GetTask(ctx, run.TaskID); terr == nil {
+			issueKey = task.IssueKey
+		}
+		entries = append(entries, daemon.ProjectRunTranscript(events, daemon.TranscriptOptions{
+			TaskID: run.TaskID, IssueKey: issueKey,
+		})...)
+	}
+	return entries
 }
 
 func sanitizeIdentifier(raw string) string {
@@ -94,6 +143,7 @@ func (a *App) Snapshot() daemon.CLISnapshot {
 	}
 	return daemon.CLISnapshot{
 		RuntimeID:      buf.RuntimeID(),
+		RunID:          a.currentRunID(),
 		RuntimeName:    rtName,
 		Hostname:       host,
 		OSArch:         runtime.GOOS + "/" + runtime.GOARCH,
@@ -166,6 +216,19 @@ func (a *App) runHeadlessRemoteTurn(promptText string) {
 	buf.SetBusy(true, 0)
 	defer buf.SetBusy(false, 0)
 
+	// Headless Live CLI turns must also have a durable Run row; otherwise the
+	// Web transcript has no RunEvent history to rebuild from and the run can be
+	// left `running` forever.
+	if _, err := a.ensureActiveRun(a.ctx); err != nil {
+		buf.UpsertEntry(daemon.LiveTurnEntry{
+			ID: platform.NewID("err"), Kind: "system",
+			Text: "Error: " + err.Error(), IsError: true,
+			TaskID: tid, IssueKey: ikey,
+		})
+		return
+	}
+	runID := a.currentRunID()
+
 	buf.UpsertEntry(daemon.LiveTurnEntry{
 		ID:       platform.NewID("usr"),
 		Kind:     "user",
@@ -181,13 +244,45 @@ func (a *App) runHeadlessRemoteTurn(promptText string) {
 			Text:    "Error: " + err.Error(),
 			IsError: true,
 		})
+		a.finalizeRunResult(&query.ResultMessage{Type: "result", Subtype: "error", IsError: true, Result: err.Error()})
+		a.clearHeadlessRun(runID)
 		return
 	}
 	streamID := platform.NewID("ast")
 	thinkID := platform.NewID("thk")
 	streamed := false
+	var result *query.ResultMessage
 	for ev := range output {
+		if rm, ok := ev.(query.ResultMessage); ok {
+			copy := rm
+			result = &copy
+		}
 		a.mirrorEngineEventToLive(ev, &streamID, &thinkID, &streamed)
+	}
+	if result == nil {
+		result = &query.ResultMessage{Type: "result", Subtype: "error", IsError: true, Result: "agent run ended without a structured result"}
+	}
+	a.finalizeRunResult(result)
+	a.clearHeadlessRun(runID)
+}
+
+// clearHeadlessRun releases the active run after a headless Live CLI turn so
+// the next prompt gets a fresh durable Run and the finished run is not reused.
+func (a *App) clearHeadlessRun(runID string) {
+	a.runMu.Lock()
+	if a.activeRunID == runID {
+		a.activeRunID = ""
+	}
+	owner := a.leaseOwner
+	if a.leaseCancel != nil {
+		a.leaseCancel()
+		a.leaseCancel = nil
+	}
+	a.leaseOwner = ""
+	a.runMu.Unlock()
+	a.setQueryEngineRunID("")
+	if runID != "" && owner != "" && a.platform != nil && a.platform.Store() != nil {
+		_ = a.platform.Store().ReleaseLease(context.Background(), "run:"+runID, owner)
 	}
 }
 

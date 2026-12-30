@@ -23,6 +23,8 @@ var ErrApprovalPromptNotPending = errors.New("approval prompt is not pending")
 // so browser/mobile viewers see the exact live progress of the terminal session.
 type LiveTurnEntry struct {
 	ID         string    `json:"id"`
+	RunID      string    `json:"runId,omitempty"`
+	Seq        int64     `json:"seq,omitempty"`
 	Kind       string    `json:"kind"` // user | thinking | assistant | tool | system
 	Title      string    `json:"title,omitempty"`
 	Text       string    `json:"text,omitempty"`
@@ -58,6 +60,7 @@ type PendingApprovalPrompt struct {
 // CLISnapshot summarizes one interactive CLI runtime's live state and recent transcript.
 type CLISnapshot struct {
 	RuntimeID      string                 `json:"runtimeId"`
+	RunID          string                 `json:"runId,omitempty"`
 	RuntimeName    string                 `json:"runtimeName"`
 	Hostname       string                 `json:"hostname"`
 	OSArch         string                 `json:"osArch"`
@@ -188,6 +191,21 @@ func (b *LiveTranscriptBuffer) SetRuntimeID(id string) {
 	b.mu.Lock()
 	b.runtimeID = id
 	b.mu.Unlock()
+}
+
+// Restore replaces the buffer with persisted transcript entries (for example
+// when the daemon restarts and rebuilds the live view from RunEvent history).
+// It is intentionally silent: subscribers receive the next snapshot or delta.
+func (b *LiveTranscriptBuffer) Restore(entries []LiveTurnEntry) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(entries) == 0 {
+		return
+	}
+	if len(entries) > b.maxEntries {
+		entries = entries[len(entries)-b.maxEntries:]
+	}
+	b.entries = append([]LiveTurnEntry(nil), entries...)
 }
 
 func (b *LiveTranscriptBuffer) Subscribe(fn func(LiveCLIEvent)) func() {

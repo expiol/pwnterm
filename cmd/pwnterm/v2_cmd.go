@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/expiol/pwnterm/internal/cli"
+	"github.com/expiol/pwnterm/internal/daemon"
 	"github.com/expiol/pwnterm/internal/platform"
 )
 
@@ -67,6 +68,79 @@ var runsCmd = &cobra.Command{
 		}
 		return w.Flush()
 	},
+}
+
+var runsShowCmd = &cobra.Command{
+	Use:   "show <run-id>",
+	Short: "Show one durable run's transcript projected from RunEvent history",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		svc, closeDB, err := openWorkspace()
+		if err != nil {
+			return err
+		}
+		defer closeDB()
+		ctx := context.Background()
+		store := svc.Store()
+		run, err := store.GetRun(ctx, strings.TrimSpace(args[0]))
+		if err != nil {
+			return err
+		}
+		events, err := store.ListRunEvents(ctx, run.ID, 1, 0)
+		if err != nil {
+			return err
+		}
+		issueKey := ""
+		if task, terr := store.GetTask(ctx, run.TaskID); terr == nil {
+			issueKey = task.IssueKey
+		}
+		transcript := daemon.ProjectRunTranscript(events, daemon.TranscriptOptions{
+			TaskID: run.TaskID, IssueKey: issueKey,
+		})
+		if jsonFlag || v2RunsJSON {
+			raw, err := json.MarshalIndent(map[string]any{"run": run, "transcript": transcript}, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(raw))
+			return nil
+		}
+		fmt.Printf("run %s · status=%s subtype=%s · task=%s · events=%d transcript=%d\n",
+			run.ID, run.Status, run.ResultSubtype, firstNonEmpty(issueKey, run.TaskID, "-"), len(events), len(transcript))
+		for _, entry := range transcript {
+			label := entry.Kind
+			if entry.ToolName != "" {
+				label += " " + entry.ToolName
+			}
+			fmt.Printf("\n[%d] %s\n", entry.Seq, label)
+			switch entry.Kind {
+			case "tool":
+				if entry.ToolInput != "" {
+					fmt.Printf("input: %s\n", entry.ToolInput)
+				}
+				if entry.ToolOutput != "" {
+					fmt.Printf("output: %s\n", entry.ToolOutput)
+				}
+				if entry.IsError {
+					fmt.Println("error: true")
+				}
+			default:
+				if entry.Text != "" {
+					fmt.Println(entry.Text)
+				}
+			}
+		}
+		return nil
+	},
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 var resumeCmd = &cobra.Command{
@@ -133,6 +207,7 @@ var verifyBundleCmd = &cobra.Command{
 
 func initV2Cmds() {
 	rootCmd.AddCommand(runsCmd, resumeCmd, verifyBundleCmd)
+	runsCmd.AddCommand(runsShowCmd)
 
 	runsCmd.Flags().StringVar(&v2RunsTask, "task", "", "filter runs by task id")
 	runsCmd.Flags().StringVar(&v2RunsStatus, "status", "", "filter runs by status (running, interrupted, completed, failed)")

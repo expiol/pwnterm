@@ -428,6 +428,8 @@ export interface RuntimeToken {
 
 export interface LiveTurnEntry {
   id: string;
+  runId?: string;
+  seq?: number;
   kind: "user" | "thinking" | "assistant" | "tool" | "system";
   title?: string;
   text?: string;
@@ -480,6 +482,7 @@ export interface PendingApprovalPrompt {
 
 export interface CLISnapshot {
   runtimeId: string;
+  runId?: string;
   runtimeName: string;
   hostname: string;
   osArch: string;
