@@ -408,24 +408,31 @@ type Finding struct {
 	Assumptions     string  `json:"assumptions,omitempty"`
 	// Evidence-sufficiency fields. They are stored in the per-finding
 	// supplemental note so existing databases need no schema migration.
-	ClaimType          string     `json:"claimType,omitempty"`
-	Quote              string     `json:"quote,omitempty"`
-	ControlRequest     string     `json:"controlRequest,omitempty"`
-	ControlEvidenceIDs []string   `json:"controlEvidenceIds,omitempty"`
-	Request            string     `json:"request,omitempty"`
-	Response           string     `json:"response,omitempty"`
-	CVE                string     `json:"cve,omitempty"`
-	CVSS               float64    `json:"cvss,omitempty"`
-	Source             string     `json:"source,omitempty"`
-	Tool               string     `json:"tool,omitempty"`
-	EvidenceIDs        []string   `json:"evidenceIds,omitempty"`
-	MergedInto         string     `json:"mergedInto,omitempty"`
-	RetestCount        int        `json:"retestCount"`
-	LastRetestedAt     *time.Time `json:"lastRetestedAt,omitempty"`
-	RuntimeID          string     `json:"runtimeId,omitempty"`
-	ViaRuntimeID       string     `json:"viaRuntimeId,omitempty"`
-	CreatedAt          time.Time  `json:"createdAt"`
-	UpdatedAt          time.Time  `json:"updatedAt"`
+	ClaimType          string   `json:"claimType,omitempty"`
+	Quote              string   `json:"quote,omitempty"`
+	ControlRequest     string   `json:"controlRequest,omitempty"`
+	ControlEvidenceIDs []string `json:"controlEvidenceIds,omitempty"`
+	// Operator-only override for a trusted contradiction on a high/critical
+	// finding. Stored in the supplemental note; never set by an agent tool.
+	ContradictionOverride       bool       `json:"contradictionOverride,omitempty"`
+	ContradictionOverrideBy     string     `json:"contradictionOverrideBy,omitempty"`
+	ContradictionOverrideReason string     `json:"contradictionOverrideReason,omitempty"`
+	ContradictionOverrideNote   string     `json:"contradictionOverrideNote,omitempty"`
+	ContradictionOverrideAt     *time.Time `json:"contradictionOverrideAt,omitempty"`
+	Request                     string     `json:"request,omitempty"`
+	Response                    string     `json:"response,omitempty"`
+	CVE                         string     `json:"cve,omitempty"`
+	CVSS                        float64    `json:"cvss,omitempty"`
+	Source                      string     `json:"source,omitempty"`
+	Tool                        string     `json:"tool,omitempty"`
+	EvidenceIDs                 []string   `json:"evidenceIds,omitempty"`
+	MergedInto                  string     `json:"mergedInto,omitempty"`
+	RetestCount                 int        `json:"retestCount"`
+	LastRetestedAt              *time.Time `json:"lastRetestedAt,omitempty"`
+	RuntimeID                   string     `json:"runtimeId,omitempty"`
+	ViaRuntimeID                string     `json:"viaRuntimeId,omitempty"`
+	CreatedAt                   time.Time  `json:"createdAt"`
+	UpdatedAt                   time.Time  `json:"updatedAt"`
 }
 
 // Capture rule actions for the recording proxy.

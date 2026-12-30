@@ -41,6 +41,10 @@ var (
 	wsEvidenceResult string
 	wsEvidenceNote   string
 	wsEvidenceJSON   bool
+	wsOverrideReason string
+	wsOverrideNote   string
+	wsOverrideBy     string
+	wsOverrideClear  bool
 
 	wsTargetTask string
 )
@@ -272,6 +276,42 @@ var findingAuditCmd = &cobra.Command{
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%t\t%t\t%s\n", row.FindingID, row.Severity, row.Verification, row.ProofLevel, row.QuoteVerified, row.ControlVerified, row.Title)
 		}
 		return w.Flush()
+	},
+}
+
+var findingOverrideContradictionCmd = &cobra.Command{
+	Use:   "override-contradiction <finding-id>",
+	Short: "Operator-only override of a trusted contradiction on a finding",
+	Long: "Record or clear an operator override for a trusted contradiction on a finding. " +
+		"This command is local CLI-only and is never exposed as an agent tool. " +
+		"The override is stored with operator, reason and timestamp and is surfaced in finding verification.",
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		svc, closeDB, err := openWorkspace()
+		if err != nil {
+			return err
+		}
+		defer closeDB()
+		updated, err := svc.Store().SetFindingContradictionOverride(
+			context.Background(), args[0], wsOverrideBy, wsOverrideReason, wsOverrideNote, !wsOverrideClear,
+		)
+		if err != nil {
+			return err
+		}
+		if jsonFlag {
+			raw, err := json.MarshalIndent(updated, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(raw))
+			return nil
+		}
+		if wsOverrideClear {
+			fmt.Printf("cleared contradiction override for %s\n", updated.ID)
+		} else {
+			fmt.Printf("recorded contradiction override for %s by=%s reason=%s\n", updated.ID, updated.ContradictionOverrideBy, updated.ContradictionOverrideReason)
+		}
+		return nil
 	},
 }
 
@@ -647,7 +687,7 @@ func initWorkspaceCmds() {
 	rootCmd.AddCommand(taskCmd, findingCmd, evidenceCmd, assetCmd, reportCmd, statsCmd, targetCmd)
 	taskCmd.AddCommand(taskListCmd, taskCreateCmd, taskShowCmd, taskScopeCmd)
 	targetCmd.AddCommand(targetListCmd, targetApproveCmd, targetDenyCmd)
-	findingCmd.AddCommand(findingListCmd, findingAuditCmd)
+	findingCmd.AddCommand(findingListCmd, findingAuditCmd, findingOverrideContradictionCmd)
 	evidenceCmd.AddCommand(evidenceVerifyCmd)
 	assetCmd.AddCommand(assetListCmd)
 	reportCmd.AddCommand(reportGenerateCmd, reportBundleCmd, reportFindingsCSVCmd)
@@ -670,6 +710,10 @@ func initWorkspaceCmds() {
 	findingListCmd.Flags().StringVar(&wsQuery, "query", "", "search title/target")
 	findingListCmd.Flags().IntVar(&wsLimit, "limit", 500, "max rows")
 	findingAuditCmd.Flags().StringVar(&wsTask, "task", "", "task id or issue key (required)")
+	findingOverrideContradictionCmd.Flags().StringVar(&wsOverrideReason, "reason", "", "operator reason for overriding the trusted contradiction (required unless --clear)")
+	findingOverrideContradictionCmd.Flags().StringVar(&wsOverrideNote, "note", "", "optional audit note")
+	findingOverrideContradictionCmd.Flags().StringVar(&wsOverrideBy, "by", "operator", "operator identity recorded with the override")
+	findingOverrideContradictionCmd.Flags().BoolVar(&wsOverrideClear, "clear", false, "clear the contradiction override")
 	evidenceVerifyCmd.Flags().StringVar(&wsEvidenceTask, "task", "", "task id (or issue key) owning the evidence")
 	evidenceVerifyCmd.Flags().StringVar(&wsEvidenceID, "evidence", "", "evidence id (evd_...) to verify")
 	evidenceVerifyCmd.Flags().StringVar(&wsEvidenceResult, "result", "", "operator result: verified|contradicted|partial|insufficient (required)")

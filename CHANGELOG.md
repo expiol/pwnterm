@@ -14,6 +14,7 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 - **Evidence sufficiency**: `report_finding` accepts `claim_type`, verbatim `quote`, `control_request` and `control_evidence_ids`; quotes are verified against bound evidence; high/critical authz/authn findings require a quote plus bound control evidence; claim-typed high/critical findings are not verified with trusted contradictory evidence; `proofLevel`/`quoteVerified`/`controlVerified` are exposed; reports store an evidence fingerprint and are marked stale when findings/evidence/verifications change. See [docs/P1-EVIDENCE-SUFFICIENCY.md](docs/P1-EVIDENCE-SUFFICIENCY.md).
 - `pwnterm finding audit --task <id>` summarizes proof levels and quote/control coverage for evidence-quality review.
 - `pwnterm proof replay --clean-room` performs a read-only claim-blind replay in a fresh process, withholds finding/evidence/verification identifiers, and refuses `--record`; the existing `--record` path remains the operator retester primitive.
+- Operator-only `pwnterm finding override-contradiction <id> --reason ...` can explicitly override a trusted contradiction on high/critical claim-typed findings; the override is stored with operator/reason/timestamp and surfaced in verification truth.
 
 ## [3.10.0] - 2026-12-30
 

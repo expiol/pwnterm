@@ -1570,12 +1570,17 @@ func (s *Store) CreateFinding(ctx context.Context, finding Finding) (Finding, er
 		return Finding{}, err
 	}
 	_ = s.saveFindingNotes(ctx, finding.TaskID, finding.ID, findingSupplementalNote{
-		Counterevidence:    finding.Counterevidence,
-		Assumptions:        finding.Assumptions,
-		ClaimType:          finding.ClaimType,
-		Quote:              finding.Quote,
-		ControlRequest:     finding.ControlRequest,
-		ControlEvidenceIDs: finding.ControlEvidenceIDs,
+		Counterevidence:             finding.Counterevidence,
+		Assumptions:                 finding.Assumptions,
+		ClaimType:                   finding.ClaimType,
+		Quote:                       finding.Quote,
+		ControlRequest:              finding.ControlRequest,
+		ControlEvidenceIDs:          finding.ControlEvidenceIDs,
+		ContradictionOverride:       finding.ContradictionOverride,
+		ContradictionOverrideBy:     finding.ContradictionOverrideBy,
+		ContradictionOverrideReason: finding.ContradictionOverrideReason,
+		ContradictionOverrideNote:   finding.ContradictionOverrideNote,
+		ContradictionOverrideAt:     finding.ContradictionOverrideAt,
 	})
 	_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
 		TaskID:       finding.TaskID,
@@ -1649,12 +1654,17 @@ func (s *Store) UpdateFinding(ctx context.Context, finding Finding) (Finding, er
 		return Finding{}, err
 	}
 	_ = s.saveFindingNotes(ctx, current.TaskID, finding.ID, findingSupplementalNote{
-		Counterevidence:    finding.Counterevidence,
-		Assumptions:        finding.Assumptions,
-		ClaimType:          finding.ClaimType,
-		Quote:              finding.Quote,
-		ControlRequest:     finding.ControlRequest,
-		ControlEvidenceIDs: finding.ControlEvidenceIDs,
+		Counterevidence:             finding.Counterevidence,
+		Assumptions:                 finding.Assumptions,
+		ClaimType:                   finding.ClaimType,
+		Quote:                       finding.Quote,
+		ControlRequest:              finding.ControlRequest,
+		ControlEvidenceIDs:          finding.ControlEvidenceIDs,
+		ContradictionOverride:       finding.ContradictionOverride,
+		ContradictionOverrideBy:     finding.ContradictionOverrideBy,
+		ContradictionOverrideReason: finding.ContradictionOverrideReason,
+		ContradictionOverrideNote:   finding.ContradictionOverrideNote,
+		ContradictionOverrideAt:     finding.ContradictionOverrideAt,
 	})
 	updated, err := s.GetFinding(ctx, finding.ID)
 	if err == nil {
@@ -1742,12 +1752,17 @@ func (s *Store) ListFindings(ctx context.Context, filter FindingFilter) ([]Findi
 }
 
 type findingSupplementalNote struct {
-	Counterevidence    string   `json:"counterevidence,omitempty"`
-	Assumptions        string   `json:"assumptions,omitempty"`
-	ClaimType          string   `json:"claimType,omitempty"`
-	Quote              string   `json:"quote,omitempty"`
-	ControlRequest     string   `json:"controlRequest,omitempty"`
-	ControlEvidenceIDs []string `json:"controlEvidenceIds,omitempty"`
+	Counterevidence             string     `json:"counterevidence,omitempty"`
+	Assumptions                 string     `json:"assumptions,omitempty"`
+	ClaimType                   string     `json:"claimType,omitempty"`
+	Quote                       string     `json:"quote,omitempty"`
+	ControlRequest              string     `json:"controlRequest,omitempty"`
+	ControlEvidenceIDs          []string   `json:"controlEvidenceIds,omitempty"`
+	ContradictionOverride       bool       `json:"contradictionOverride,omitempty"`
+	ContradictionOverrideBy     string     `json:"contradictionOverrideBy,omitempty"`
+	ContradictionOverrideReason string     `json:"contradictionOverrideReason,omitempty"`
+	ContradictionOverrideNote   string     `json:"contradictionOverrideNote,omitempty"`
+	ContradictionOverrideAt     *time.Time `json:"contradictionOverrideAt,omitempty"`
 }
 
 func (s *Store) saveFindingNotes(ctx context.Context, taskID, findingID string, note findingSupplementalNote) error {
@@ -1761,9 +1776,12 @@ func (s *Store) saveFindingNotes(ctx context.Context, taskID, findingID string, 
 	note.ClaimType = strings.TrimSpace(note.ClaimType)
 	note.Quote = strings.TrimSpace(note.Quote)
 	note.ControlRequest = strings.TrimSpace(note.ControlRequest)
+	note.ContradictionOverrideBy = strings.TrimSpace(note.ContradictionOverrideBy)
+	note.ContradictionOverrideReason = strings.TrimSpace(note.ContradictionOverrideReason)
+	note.ContradictionOverrideNote = strings.TrimSpace(note.ContradictionOverrideNote)
 	var engDir string
 	var err error
-	if note.Counterevidence == "" && note.Assumptions == "" && note.ClaimType == "" && note.Quote == "" && note.ControlRequest == "" && len(note.ControlEvidenceIDs) == 0 {
+	if note.Counterevidence == "" && note.Assumptions == "" && note.ClaimType == "" && note.Quote == "" && note.ControlRequest == "" && len(note.ControlEvidenceIDs) == 0 && !note.ContradictionOverride {
 		engDir, err = s.EngagementDir(ctx, taskID)
 		if err != nil || engDir == "" {
 			return nil
@@ -1821,6 +1839,11 @@ func (s *Store) enrichFindingNotes(ctx context.Context, findings []Finding) {
 			findings[i].Quote = note.Quote
 			findings[i].ControlRequest = note.ControlRequest
 			findings[i].ControlEvidenceIDs = append([]string(nil), note.ControlEvidenceIDs...)
+			findings[i].ContradictionOverride = note.ContradictionOverride
+			findings[i].ContradictionOverrideBy = note.ContradictionOverrideBy
+			findings[i].ContradictionOverrideReason = note.ContradictionOverrideReason
+			findings[i].ContradictionOverrideNote = note.ContradictionOverrideNote
+			findings[i].ContradictionOverrideAt = note.ContradictionOverrideAt
 		}
 	}
 }

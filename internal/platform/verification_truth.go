@@ -131,6 +131,11 @@ type FindingVerification struct {
 	QuoteVerified   bool   `json:"quoteVerified,omitempty"`
 	ControlVerified bool   `json:"controlVerified,omitempty"`
 	ProofLevel      string `json:"proofLevel,omitempty"`
+	// ContradictionOverride records an operator override of a trusted
+	// contradiction on a high/critical finding.
+	ContradictionOverride       bool   `json:"contradictionOverride,omitempty"`
+	ContradictionOverrideBy     string `json:"contradictionOverrideBy,omitempty"`
+	ContradictionOverrideReason string `json:"contradictionOverrideReason,omitempty"`
 }
 
 // ReportFindings is the evidence-derived split of a task's non-duplicate
@@ -485,7 +490,13 @@ func (l *verificationLedger) findingTruth(f Finding) FindingVerification {
 	if len(truth.VerifiedEvidenceIDs) > 0 {
 		var gaps []string
 		if strings.TrimSpace(f.ClaimType) != "" && (f.Severity == SeverityHigh || f.Severity == SeverityCritical) && len(truth.ContradictedEvidenceIDs) > 0 {
-			gaps = append(gaps, "high/critical finding has trusted contradictory evidence: "+strings.Join(truth.ContradictedEvidenceIDs, ", "))
+			if f.ContradictionOverride && strings.TrimSpace(f.ContradictionOverrideReason) != "" {
+				truth.ContradictionOverride = true
+				truth.ContradictionOverrideBy = f.ContradictionOverrideBy
+				truth.ContradictionOverrideReason = f.ContradictionOverrideReason
+			} else {
+				gaps = append(gaps, "high/critical finding has trusted contradictory evidence: "+strings.Join(truth.ContradictedEvidenceIDs, ", "))
+			}
 		}
 		if FindingRequiresQuote(f) && strings.TrimSpace(f.Quote) == "" {
 			gaps = append(gaps, "high/critical auth/authz claim requires a verbatim quote from bound evidence")
@@ -521,6 +532,9 @@ func (l *verificationLedger) findingTruth(f Finding) FindingVerification {
 			truth.ProofLevel = ProofLevelSingleEvidence
 		}
 		var notes []string
+		if truth.ContradictionOverride {
+			notes = append(notes, "operator contradiction override by "+truth.ContradictionOverrideBy+": "+truth.ContradictionOverrideReason)
+		}
 		if len(truth.ContradictedEvidenceIDs) > 0 {
 			notes = append(notes, "other supporting evidence is contradicted by trusted verification: "+strings.Join(truth.ContradictedEvidenceIDs, ", "))
 		}

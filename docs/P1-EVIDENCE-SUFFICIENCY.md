@@ -83,6 +83,21 @@ pwnterm proof replay capsule.json --identities-file ids.json --record
 This records `AddRetest` plus redacted replay traffic, without creating or
 promoting evidence/verification rows.
 
+## Operator contradiction override
+
+High/critical claim-typed findings with a trusted contradiction can be
+explicitly overridden only by an operator CLI action:
+
+```bash
+pwnterm finding override-contradiction fnd_xxx --reason "manual review confirmed the proof" --note "ticket #123"
+pwnterm finding override-contradiction fnd_xxx --clear
+```
+
+The override stores operator, reason, note and timestamp in the finding's
+supplemental note, records an activity entry, and is reflected as
+`contradictionOverride` in verification truth. It is never exposed as an agent
+tool.
+
 ## Example
 
 ```json
@@ -114,7 +129,6 @@ promoting evidence/verification rows.
 - Dedicated verifier/retester agent role in the scheduler (the operator-driven
   clean-room replay and retester primitive are now available).
 - ESR/UBQ and cost-to-verified evaluation metrics/adjudication.
-- Operator override path for trusted contradiction on high/critical findings.
 
 ## Deployment
 

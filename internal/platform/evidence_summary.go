@@ -21,22 +21,24 @@ type EvidenceSufficiencySummary struct {
 	AuthzFindings            int               `json:"authzFindings"`
 	AuthzVerified            int               `json:"authzVerified"`
 	AuthzVerifiedWithControl int               `json:"authzVerifiedWithControl"`
+	ContradictionOverrides   int               `json:"contradictionOverrides"`
 	ProofLevels              map[string]int    `json:"proofLevels"`
 	Rows                     []FindingAuditRow `json:"rows,omitempty"`
 }
 
 // FindingAuditRow is the per-finding projection used by `pwnterm finding audit`.
 type FindingAuditRow struct {
-	FindingID       string `json:"findingId"`
-	Title           string `json:"title"`
-	Severity        string `json:"severity"`
-	Status          string `json:"status"`
-	Verification    string `json:"verification"`
-	ProofLevel      string `json:"proofLevel"`
-	QuoteVerified   bool   `json:"quoteVerified"`
-	ControlVerified bool   `json:"controlVerified"`
-	ClaimType       string `json:"claimType,omitempty"`
-	Reason          string `json:"reason,omitempty"`
+	FindingID             string `json:"findingId"`
+	Title                 string `json:"title"`
+	Severity              string `json:"severity"`
+	Status                string `json:"status"`
+	Verification          string `json:"verification"`
+	ProofLevel            string `json:"proofLevel"`
+	QuoteVerified         bool   `json:"quoteVerified"`
+	ControlVerified       bool   `json:"controlVerified"`
+	ContradictionOverride bool   `json:"contradictionOverride,omitempty"`
+	ClaimType             string `json:"claimType,omitempty"`
+	Reason                string `json:"reason,omitempty"`
 }
 
 // EvidenceSufficiencySummary evaluates every finding in a task and aggregates
@@ -77,6 +79,9 @@ func (s *Store) EvidenceSufficiencySummary(ctx context.Context, taskID string) (
 		if truth.ControlVerified {
 			out.ControlVerified++
 		}
+		if truth.ContradictionOverride {
+			out.ContradictionOverrides++
+		}
 		if truth.Verified && !truth.QuoteVerified {
 			out.VerifiedWithoutQuote++
 		}
@@ -100,7 +105,8 @@ func (s *Store) EvidenceSufficiencySummary(ctx context.Context, taskID string) (
 			FindingID: f.ID, Title: f.Title, Severity: f.Severity, Status: f.Status,
 			Verification: truth.Level, ProofLevel: truth.ProofLevel,
 			QuoteVerified: truth.QuoteVerified, ControlVerified: truth.ControlVerified,
-			ClaimType: f.ClaimType, Reason: truth.Reason,
+			ContradictionOverride: truth.ContradictionOverride,
+			ClaimType:             f.ClaimType, Reason: truth.Reason,
 		})
 	}
 	return out, nil

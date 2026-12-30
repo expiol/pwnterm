@@ -91,6 +91,23 @@ func TestFindingSufficiencyQuoteControlAndContradiction(t *testing.T) {
 	if truth.Verified || !strings.Contains(truth.Reason, "contradict") {
 		t.Fatalf("strict contradiction truth = %+v", truth)
 	}
+	var oerr error
+	strict, oerr = store.SetFindingContradictionOverride(ctx, strict.ID, "operator", "manual review confirmed the proof", "override test", true)
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+	truth, _ = store.EvaluateFindingVerification(ctx, strict)
+	if !truth.Verified || !truth.ContradictionOverride || truth.ContradictionOverrideBy != "operator" {
+		t.Fatalf("operator override truth = %+v", truth)
+	}
+	strict, oerr = store.SetFindingContradictionOverride(ctx, strict.ID, "operator", "", "", false)
+	if oerr != nil {
+		t.Fatal(oerr)
+	}
+	truth, _ = store.EvaluateFindingVerification(ctx, strict)
+	if truth.Verified || truth.ContradictionOverride {
+		t.Fatalf("cleared override truth = %+v", truth)
+	}
 
 	legacy := Finding{
 		TaskID: task.ID, Title: "legacy per evidence", Severity: SeverityHigh, Status: FindingCandidate,
