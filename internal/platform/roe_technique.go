@@ -745,20 +745,6 @@ func extractTargetsFromCommandTokens(tokens []string) ([]string, []int) {
 	return targets, ports
 }
 
-var localNonNetworkBinaries = map[string]bool{
-	"printf": true, "echo": true, "sleep": true, "cat": true, "ls": true, "cd": true,
-	"pwd": true, "mkdir": true, "touch": true, "cp": true, "mv": true, "rm": true,
-	"head": true, "tail": true, "wc": true, "grep": true, "rg": true, "sed": true,
-	"awk": true, "jq": true, "sort": true, "uniq": true, "cut": true, "tr": true,
-	"date": true, "true": true, "false": true, "test": true, "[": true, "chmod": true,
-	"chown": true, "find": true, "stat": true, "file": true, "strings": true,
-	"xxd": true, "hexdump": true, "shasum": true, "sha256sum": true, "md5": true,
-	"base64": true, "tar": true, "unzip": true, "zip": true, "git": true,
-	"for": true, "do": true, "done": true, "if": true, "then": true, "else": true,
-	"elif": true, "fi": true, "while": true, "until": true, "case": true, "esac": true,
-	"select": true, "function": true, "time": true,
-}
-
 func isLoopbackBindAddr(addr string) bool {
 	a := strings.ToLower(strings.TrimSpace(addr))
 	if a == "" || a == "localhost" || a == "127.0.0.1" || a == "::1" || a == "[::1]" {

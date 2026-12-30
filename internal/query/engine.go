@@ -602,7 +602,7 @@ func (e *QueryEngine) emitStreamEvent(output chan<- any, payload map[string]stri
 	}
 }
 
-func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.MessageRequest, output chan<- any) (agentloop.TurnResult, error, modelTurnStats) {
+func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.MessageRequest, output chan<- any) (agentloop.TurnResult, modelTurnStats, error) {
 	stats := modelTurnStats{RequestedModel: req.Model}
 	sink := e.makeStreamSink(output)
 	if len(e.targets) == 0 {
@@ -620,7 +620,7 @@ func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.Me
 		} else {
 			stats.ErrorType = ""
 		}
-		return result, err, stats
+		return result, stats, err
 	}
 	start := e.currentTargetIndex()
 	var lastErr error
@@ -673,7 +673,7 @@ func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.Me
 					stats.RespondingModel = result.Response.Model
 				}
 				stats.ErrorType = ""
-				return result, nil, stats
+				return result, stats, nil
 			}
 			lastErr = err
 			stats.ErrorType = traceErrorType(err)
@@ -684,7 +684,7 @@ func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.Me
 						"attempt": fmt.Sprintf("%d", attempts), "final_error": err.Error(),
 					})
 				}
-				return agentloop.TurnResult{}, err, stats
+				return agentloop.TurnResult{}, stats, err
 			}
 			policy := e.retryPolicy
 			if policy.Enabled && attempts < policy.MaxRetries && api.IsRetryableError(err) {
@@ -706,7 +706,7 @@ func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.Me
 						"attempt": fmt.Sprintf("%d", attempts), "final_error": sleepErr.Error(),
 					})
 					stats.ErrorType = traceErrorType(sleepErr)
-					return agentloop.TurnResult{}, sleepErr, stats
+					return agentloop.TurnResult{}, stats, sleepErr
 				}
 				continue
 			}
@@ -721,13 +721,13 @@ func (e *QueryEngine) runModelTurnWithResilience(ctx context.Context, req api.Me
 		if ti+1 < len(e.targets) && api.IsFallbackEligibleError(lastErr) {
 			continue
 		}
-		return agentloop.TurnResult{}, lastErr, stats
+		return agentloop.TurnResult{}, stats, lastErr
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("no model target available")
 	}
 	stats.ErrorType = traceErrorType(lastErr)
-	return agentloop.TurnResult{}, lastErr, stats
+	return agentloop.TurnResult{}, stats, lastErr
 }
 
 func (e *QueryEngine) sleepRetry(ctx context.Context, delay time.Duration) error {
@@ -913,7 +913,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 			ContextLimitTokens:  requestBudget.Limit,
 		}, traceCtx)
 		e.emitTrace(reqTrace)
-		turnResult, err, stats := e.runModelTurnWithResilience(ctx, req, output)
+		turnResult, stats, err := e.runModelTurnWithResilience(ctx, req, output)
 		respTrace := traceResponse(req, turnResult.Response, time.Since(traceStart), err, traceCtx)
 		applyTraceStats(&respTrace, stats)
 		e.emitTrace(respTrace)
@@ -1251,7 +1251,7 @@ func (e *QueryEngine) concludeOnMaxTurns(ctx context.Context, turnCount int, out
 		ContextLimitTokens:  requestBudget.Limit,
 	}, traceCtx)
 	e.emitTrace(reqTrace)
-	turnResult, err, stats := e.runModelTurnWithResilience(ctx, req, output)
+	turnResult, stats, err := e.runModelTurnWithResilience(ctx, req, output)
 	respTrace := traceResponse(req, turnResult.Response, time.Since(traceStart), err, traceCtx)
 	applyTraceStats(&respTrace, stats)
 	e.emitTrace(respTrace)
