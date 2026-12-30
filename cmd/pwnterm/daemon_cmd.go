@@ -373,6 +373,7 @@ func runDaemonCmd(cmd *cobra.Command, args []string) error {
 		},
 		Platform:        app.Platform(),
 		Scheduler:       sched,
+		LiveController:  app,
 		Egress:          app.EgressGateway(),
 		Sessions:        app.SessionManager(),
 		NotifyBridge:    bridge,

@@ -13,6 +13,7 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 - `/remote` session cookies now use sliding renewal: a valid session with less than 3 hours remaining is reissued for another 12 hours on an authenticated request, so active operators are not logged out at the fixed expiry mark while idle sessions still expire.
 - The daemon now persists its 32-byte session-signing secret at `~/.pwnterm/cookie-secret.hex` (mode 0600) by default, so `ap_session` cookies survive full service restarts and updates even without a server-specific `PWNTERM_COOKIE_SECRET_HEX` environment variable. `PWNTERM_COOKIE_SECRET_HEX` still takes precedence when explicitly set.
 - The `/remote` login form now says it accepts both `ap_...` and legacy 64-character hex daemon tokens, matching the token file format used by older installs.
+- Headless `pwnterm daemon` now wires its own initialized CLI as the local LiveController, so the server itself appears as a `local` brain node in Fleet and its Live CLI can run prompts without enrolling another machine.
 
 ## [3.11.0] - 2026-12-30
 

@@ -81,6 +81,8 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
 - `pwnterm-daemon`, `pwnterm-safety-watchdog`, `pwnterm-artex-labnet`: active.
 - `/remote` sessions survive daemon restarts via a persisted cookie secret;
   see [REMOTE-SESSION.md](REMOTE-SESSION.md).
+- The headless daemon now exposes the server itself as a local brain node and
+  Live CLI; see [LOCAL-NODE.md](LOCAL-NODE.md).
 - SSH is key-only (`PasswordAuthentication no`, root `without-password`).
 - `safety.log`: no new alerts; no SRC queue is auto-started.
 
