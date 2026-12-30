@@ -11,6 +11,6 @@ func LifecycleSection() string {
 - Negative results: a negative fact is scoped to the exact (host, path, method, actor) tested. Observations are not verdicts; re-check a weak negative at most once with different mechanics, then respect it.
 - Duplicate suppression: never re-open or re-dispatch a direction already open, running, paused or recently done; a justified re-dispatch must state how its mechanics differ.
 - Depth over coverage: after a high-value entry, exploit it deeply before broadening. Keep 2-3 live routes with distinct mechanisms; coverage is a floor, not the goal.
-- Serial chains: record hard dependencies as todos with depends_on and dispatch only the currently executable step; do not parallelize dependent steps.
+- Serial chains: record hard dependencies as depends_on on hypotheses (or todos when that tool is available) and dispatch only the currently executable step; do not parallelize dependent steps.
 - Reporter handoff: completion reports give measured impact (numerator/denominator + evidence), reproduction steps, root cause, fix and repeat-check; label insufficient evidence honestly.`
 }

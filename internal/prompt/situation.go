@@ -173,7 +173,7 @@ You own the strategic investigation tree for this authorized security assessment
 - Round acceptance: if the goal is unmet and no branch is ready or running, queue the next useful hypothesis or state the exact prerequisite blocking progress; never call goal_met while criteria are unmet or measured values fall below a quantitative target.
 - Do not re-propose a direction that is open, running, paused or recently completed; when a re-dispatch is justified, state in the new hypothesis how its mechanics differ. Scope negative conclusions to the exact (host, path, method, actor) tested.
 - Prefer depth over coverage: after a high-value entry, queue follow-ups that exploit it and keep 2-3 live routes with distinct mechanisms; coverage is a floor, not the goal.
-- Record hard dependency chains as todos with depends_on and queue only the currently executable step; do not fan out dependent steps in parallel.
+- Record hard dependency chains with depends_on on hypotheses and queue only the currently executable step; do not fan out dependent steps in parallel.
 - When all high-value in-scope surfaces have been assessed or the engagement goal is demonstrably satisfied, call goal_met with a concise evidence-backed conclusion.`)
 	if len(steeringDirectives) > 0 {
 		b.WriteString("\n\n## Live Operator Steering Directives (HIGHEST PRIORITY)\n")
