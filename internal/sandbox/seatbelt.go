@@ -279,15 +279,21 @@ func seatbeltProfile(rs resolvedSpec, spec Spec) string {
 	b.WriteString("(version 1)\n")
 	b.WriteString("(deny default)\n")
 
-	b.WriteString("(allow process-exec\n")
-	for _, p := range rules.procs {
-		fmt.Fprintf(&b, "  %s\n", "(literal "+sbplQuote(p)+")")
+	if spec.AllowSubprocesses {
+		b.WriteString("(allow process-exec)\n")
+		b.WriteString("(allow process-fork)\n")
+		b.WriteString("(allow signal)\n")
+		b.WriteString("(allow process-info-pidinfo)\n")
+	} else {
+		b.WriteString("(allow process-exec\n")
+		for _, p := range rules.procs {
+			fmt.Fprintf(&b, "  %s\n", "(literal "+sbplQuote(p)+")")
+		}
+		b.WriteString(")\n")
+		b.WriteString("(allow signal (target self))\n")
+		b.WriteString("(allow process-info-pidinfo (target self))\n")
 	}
-	b.WriteString(")\n")
-
-	b.WriteString("(allow signal (target self))\n")
 	b.WriteString("(allow sysctl-read)\n")
-	b.WriteString("(allow process-info-pidinfo (target self))\n")
 
 	// Mach services needed by libsystem for DNS/user lookup and by the
 	// Security framework (trustd) for TLS certificate verification.

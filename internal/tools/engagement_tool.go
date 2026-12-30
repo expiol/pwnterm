@@ -34,6 +34,12 @@ type EngagementConfigRequest struct {
 	MaxParallelWorkers *int     `json:"max_parallel_workers,omitempty"`
 	MaxCostUSD         *float64 `json:"max_cost_usd,omitempty"`
 	MaxCostCNY         *float64 `json:"max_cost_cny,omitempty"`
+	MaxTokens          *int64   `json:"max_tokens,omitempty"`
+	MaxLLMTurns        *int     `json:"max_llm_turns,omitempty"`
+	MaxIntentTokens    *int64   `json:"max_intent_tokens,omitempty"`
+	MaxIntentTurns     *int     `json:"max_intent_turns,omitempty"`
+	MaxIntentCostUSD   *float64 `json:"max_intent_cost_usd,omitempty"`
+	MaxIntentCostCNY   *float64 `json:"max_intent_cost_cny,omitempty"`
 	AutonomousGoal     string   `json:"autonomous_goal,omitempty"`
 	Workflow           string   `json:"workflow"`
 	TaskID             string   `json:"task_id"`
@@ -139,6 +145,12 @@ func NewConfigureEngagementTool(controller EngagementController, fallback *platf
 			"max_parallel_workers": map[string]any{"type": "integer", "description": "Optional task budget: max parallel sub-workers."},
 			"max_cost_usd":         map[string]any{"type": "number", "description": "Optional task budget: maximum estimated spend cap in USD (compatibility field; DeepSeek native budget is max_cost_cny)."},
 			"max_cost_cny":         map[string]any{"type": "number", "description": "Optional task budget: maximum estimated spend cap in CNY for DeepSeek-costed sessions; checked before the next model call."},
+			"max_tokens":           map[string]any{"type": "integer", "description": "Optional ARTEX-style task budget: maximum prompt+output tokens across all workers (0/absent = unlimited)."},
+			"max_llm_turns":        map[string]any{"type": "integer", "description": "Optional ARTEX-style task budget: maximum model turns across all workers (0/absent = unlimited)."},
+			"max_intent_tokens":    map[string]any{"type": "integer", "description": "Optional per-intent/worker token budget (0/absent = unlimited)."},
+			"max_intent_turns":     map[string]any{"type": "integer", "description": "Optional per-intent/worker turn budget (0/absent = unlimited)."},
+			"max_intent_cost_usd":  map[string]any{"type": "number", "description": "Optional per-intent/worker estimated USD cap."},
+			"max_intent_cost_cny":  map[string]any{"type": "number", "description": "Optional per-intent/worker estimated CNY cap."},
 			"autonomous_goal": map[string]any{
 				"type":        "string",
 				"description": "Optional persistent stop-hook objective (or 'clear' to stop unattended continuation).",

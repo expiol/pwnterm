@@ -149,9 +149,8 @@ func TestTargetGateBlocksNewWildcardHostBeforeEgress(t *testing.T) {
 }
 
 // TestExplicitScopeAndKnownHostsNotBlocked proves auto-approval: an exact host
-// in ScopePolicy.Include and a legacy/known host are allowed; a host with no
-// target record is not blocked either (documented known limitation: scope/RoE
-// only).
+// in ScopePolicy.Include and a legacy/known host are allowed; an unregistered
+// wildcard host with no target record is blocked by the fail-closed gate.
 func TestExplicitScopeAndKnownHostsNotBlocked(t *testing.T) {
 	ctx := context.Background()
 	store := p1GateStore(t)
@@ -205,23 +204,23 @@ func TestExplicitScopeAndKnownHostsNotBlocked(t *testing.T) {
 		}
 	}
 
-	// Known limitation: a host with no target record is governed by scope/RoE
-	// only, so it is not blocked by the gate.
+	// Fail-closed: a wildcard-scope host with no target record and no explicit
+	// host enumeration is blocked before any dial.
 	unregistered := "unregistered.wild.example.test"
 	dec, err := store.CheckTargetGate(ctx, task.ID, "https://"+unregistered+"/")
-	if err != nil || !dec.Allowed || dec.State != platform.TargetGateUnregistered {
-		t.Fatalf("unregistered CheckTargetGate = %+v (err %v), want allowed/unregistered", dec, err)
+	if err != nil || dec.Allowed || dec.State != platform.TargetGateUnregistered {
+		t.Fatalf("unregistered CheckTargetGate = %+v (err %v), want blocked/unregistered", dec, err)
 	}
 	resp, err := client.Get("http://" + unregistered + ":" + port + "/ok")
 	if err != nil {
-		t.Fatalf("unregistered request failed: %v", err)
+		t.Fatalf("unregistered request failed before proxy response: %v", err)
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("unregistered in-scope host status = %d, want 200 (scope/RoE only)", resp.StatusCode)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("unregistered wildcard host status = %d, want 403", resp.StatusCode)
 	}
-	if hits.Load() != 3 {
-		t.Fatalf("upstream hits after unregistered host = %d, want 3", hits.Load())
+	if hits.Load() != 2 {
+		t.Fatalf("upstream hits after unregistered host = %d, want 2", hits.Load())
 	}
 }
 

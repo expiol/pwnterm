@@ -345,15 +345,16 @@ func TestEvalP0TaskSwitchIsolationCrossTaskTaintAndConcurrentRebuildRace(t *test
 	defer mockSrv.Close()
 
 	app := NewApp(&Config{
-		Cwd:         t.TempDir(),
-		Provider:    "openai",
-		BaseURL:     mockSrv.URL,
-		APIKey:      "sk-eval",
-		Model:       "deepseek-chat",
-		AutoApprove: true,
-		PrintMode:   true,
-		SessionID:   "ses_p0_switch",
-		MaxTurns:    6,
+		Cwd:               t.TempDir(),
+		Provider:          "openai",
+		BaseURL:           mockSrv.URL,
+		APIKey:            "sk-eval",
+		Model:             "deepseek-chat",
+		AutoApprove:       true,
+		PrintMode:         true,
+		SessionID:         "ses_p0_switch",
+		MaxTurns:          6,
+		SessionContinuous: true,
 	}, "eval")
 	if err := app.Initialize(); err != nil {
 		t.Fatalf("Initialize: %v", err)

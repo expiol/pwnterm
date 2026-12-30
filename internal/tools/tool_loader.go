@@ -225,6 +225,48 @@ func (l *ToolLoader) LoadedNames() []string {
 	return out
 }
 
+// RestoreLoaded restores tools previously loaded through ToolSearch. It only
+// marks names that are currently available (and not already resident) and
+// returns the names that could not be restored. Callers should surface missing
+// names in a resumed event rather than silently pretending the schema is intact.
+func (l *ToolLoader) RestoreLoaded(names []string) []string {
+	if l == nil || len(names) == 0 {
+		return nil
+	}
+	available := map[string]bool{}
+	for _, tool := range l.availableTools() {
+		if tool != nil && tool.IsEnabled() {
+			available[tool.Name()] = true
+		}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var missing []string
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" || l.always[name] {
+			continue
+		}
+		if available[name] {
+			l.loaded[name] = true
+			continue
+		}
+		missing = append(missing, name)
+	}
+	return missing
+}
+
+// ResetLoaded clears all tools loaded through ToolSearch while keeping the
+// resident set. Used when switching to a task-isolated context.
+func (l *ToolLoader) ResetLoaded() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.loaded = map[string]bool{}
+	l.mu.Unlock()
+}
+
 // SearchAndLoad finds matching deferred tools and marks the best matches as
 // loaded for subsequent turns. Already-loaded tools are only returned when no
 // unloaded match exists, so a query does not consume its result budget on tools

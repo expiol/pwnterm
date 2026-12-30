@@ -464,8 +464,8 @@ func TestReconWorkflowDiscoversAndLoadsPlaybook(t *testing.T) {
 	if schemaBytes[0] >= 30000 {
 		t.Fatalf("recon initial tool schema bytes = %d, want <30000", schemaBytes[0])
 	}
-	if schemaBytes[0] > 18500 {
-		t.Fatalf("recon initial tool schema bytes = %d, want <=18500 (compact recon ceiling incl. resident plugin_search)", schemaBytes[0])
+	if schemaBytes[0] > 19200 {
+		t.Fatalf("recon initial tool schema bytes = %d, want <=19200 (compact recon ceiling incl. resident plugin_search and explicit budget fields)", schemaBytes[0])
 	}
 	if len(systems[0]) >= 10200 {
 		t.Fatalf("recon initial system chars = %d, want <10200", len(systems[0]))

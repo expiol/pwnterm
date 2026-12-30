@@ -17,18 +17,24 @@ import (
 )
 
 var (
-	wsTask     string
-	wsLimit    int
-	wsStatus   string
-	wsSeverity string
-	wsQuery    string
-	wsFormat   string
-	wsTemplate string
-	wsOut      string
-	wsGoal     string
-	wsName     string
-	wsScope    []string
-	wsCategory string
+	wsTask            string
+	wsLimit           int
+	wsStatus          string
+	wsSeverity        string
+	wsQuery           string
+	wsFormat          string
+	wsTemplate        string
+	wsOut             string
+	wsGoal            string
+	wsName            string
+	wsMaxTokens       int64
+	wsMaxLLMTurns     int
+	wsMaxIntentTokens int64
+	wsMaxIntentTurns  int
+	wsMaxCostUSD      float64
+	wsMaxCostCNY      float64
+	wsScope           []string
+	wsCategory        string
 
 	wsEvidenceTask   string
 	wsEvidenceID     string
@@ -89,9 +95,17 @@ var taskCreateCmd = &cobra.Command{
 			return err
 		}
 		defer closeDB()
-		task, err := svc.Store().CreateTask(context.Background(), platform.CreateTaskInput{
+		input := platform.CreateTaskInput{
 			Name: wsName, Goal: wsGoal, Scope: wsScope, Category: wsCategory,
-		})
+		}
+		if wsMaxTokens > 0 || wsMaxLLMTurns > 0 || wsMaxIntentTokens > 0 || wsMaxIntentTurns > 0 || wsMaxCostUSD > 0 || wsMaxCostCNY > 0 {
+			input.Budget = &platform.TaskBudget{
+				MaxTokens: wsMaxTokens, MaxLLMTurns: wsMaxLLMTurns,
+				MaxIntentTokens: wsMaxIntentTokens, MaxIntentTurns: wsMaxIntentTurns,
+				MaxCostUSD: wsMaxCostUSD, MaxCostCNY: wsMaxCostCNY,
+			}
+		}
+		task, err := svc.Store().CreateTask(context.Background(), input)
 		if err != nil {
 			return err
 		}
@@ -596,6 +610,12 @@ func initWorkspaceCmds() {
 	taskCreateCmd.Flags().StringVar(&wsName, "name", "", "task name")
 	taskCreateCmd.Flags().StringSliceVar(&wsScope, "scope", nil, "authorized scope entries")
 	taskCreateCmd.Flags().StringVar(&wsCategory, "category", "", "task category")
+	taskCreateCmd.Flags().Int64Var(&wsMaxTokens, "max-tokens", 0, "task-wide token budget (0 = unlimited)")
+	taskCreateCmd.Flags().IntVar(&wsMaxLLMTurns, "max-llm-turns", 0, "task-wide LLM turn budget (0 = unlimited)")
+	taskCreateCmd.Flags().Int64Var(&wsMaxIntentTokens, "max-intent-tokens", 0, "per-intent/worker token budget (0 = unlimited)")
+	taskCreateCmd.Flags().IntVar(&wsMaxIntentTurns, "max-intent-turns", 0, "per-intent/worker turn budget (0 = unlimited)")
+	taskCreateCmd.Flags().Float64Var(&wsMaxCostUSD, "max-cost-usd", 0, "task-wide USD budget (0 = unlimited)")
+	taskCreateCmd.Flags().Float64Var(&wsMaxCostCNY, "max-cost-cny", 0, "task-wide CNY budget (0 = unlimited)")
 	findingListCmd.Flags().StringVar(&wsTask, "task", "", "filter by task id")
 	findingListCmd.Flags().StringVar(&wsSeverity, "severity", "", "filter by severity")
 	findingListCmd.Flags().StringVar(&wsStatus, "status", "", "filter by status")

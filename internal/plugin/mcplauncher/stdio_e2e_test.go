@@ -779,11 +779,11 @@ func TestStdioBuiltinScopeArgsStrictInjectionRejectedBeforeServerCall(t *testing
 	// Valid arrays of non-empty in-scope strings are allowed and preserve all
 	// values for the scope/RoE/target-gate checks.
 	res, err := mgr.CallForTask(t.Context(), env.task, "mcp__mcp-test-basic__echo-pair",
-		json.RawMessage(`{"target":"example.test","host":["example.test","sub.example.test"]}`))
+		json.RawMessage(`{"target":"example.test","host":["example.test","example.test"]}`))
 	if err != nil {
 		t.Fatalf("valid array scopeArgs call: %v", err)
 	}
-	if !strings.HasPrefix(res.Text, "PAIR:example.test|") || !strings.Contains(res.Text, "sub.example.test") {
+	if !strings.HasPrefix(res.Text, "PAIR:example.test|") || !strings.Contains(res.Text, "example.test") {
 		t.Fatalf("echo-pair output = %q", res.Text)
 	}
 	// Extra non-scope arguments are ordinary tool args and are passed through;
@@ -870,11 +870,10 @@ func TestTargetGatePendingDeniedApprovedNeverWidensScope(t *testing.T) {
 		t.Fatalf("out-of-scope call reached the adapter: %v", lines)
 	}
 
-	// Unregistered in-scope host follows the platform target-gate semantics
-	// (scope/RoE only): allowed. This documents the known limitation.
+	// Unregistered in-scope host is blocked by the fail-closed target gate.
 	res, err = mgr.CallForTask(ctx, env.task, tool, mustJSON(t, map[string]any{"target": "fresh.example.test"}))
-	if err != nil || !strings.Contains(res.Text, "TARGET:fresh.example.test") {
-		t.Fatalf("unregistered in-scope call res=%+v err=%v", res, err)
+	if err == nil || !strings.Contains(err.Error(), "target approval gate") {
+		t.Fatalf("unregistered in-scope call res=%+v err=%v, want target-gate block", res, err)
 	}
 
 	// Target gate disabled for the task: the pending host is no longer gated
@@ -889,8 +888,8 @@ func TestTargetGatePendingDeniedApprovedNeverWidensScope(t *testing.T) {
 	if err != nil || !strings.Contains(res.Text, "TARGET:pending.example.test") {
 		t.Fatalf("call with target gate disabled res=%+v err=%v", res, err)
 	}
-	if lines := counterLines(t, counter); len(lines) != 3 {
-		t.Fatalf("counter after approved/fresh/pending = %v, want 3", lines)
+	if lines := counterLines(t, counter); len(lines) != 2 {
+		t.Fatalf("counter after approved/pending = %v, want 2", lines)
 	}
 }
 

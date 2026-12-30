@@ -1,6 +1,12 @@
 package sanitize
 
-import "strings"
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"time"
+)
 
 const (
 	UntrustedDataOpenTag  = "<untrusted_target_data"
@@ -40,7 +46,24 @@ var chatControlTokens = []string{
 	"<｜user｜>",
 }
 
-var untrustedFenceTokens = append([]string{untrustedDataCloseRaw}, chatControlTokens...)
+var untrustedFenceTokens = append([]string{untrustedDataCloseRaw, UntrustedDataOpenTag}, chatControlTokens...)
+
+var processNonce = newNonce()
+
+func newNonce() string {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err == nil {
+		return hex.EncodeToString(buf[:])
+	}
+	return fmt.Sprintf("n%d", time.Now().UnixNano())
+}
+
+// NewNonce returns a fresh random nonce suitable for an untrusted-data fence.
+func NewNonce() string { return newNonce() }
+
+// ProcessNonce returns a process-wide random nonce used by tool-level and
+// engine-level fences so the same run does not mix fence markers.
+func ProcessNonce() string { return processNonce }
 
 // NeutralizeChatControlTokens escapes open-weights chat delimiter tokens
 // (<|im_start|>, <|im_end|>, <|eot_id|>, <|start_header_id|>, <|end_header_id|>,
@@ -258,4 +281,33 @@ func WrapUntrustedData(source, sha256Hex, content string) string {
 	b.WriteString(EscapeUntrustedDataContent(content))
 	b.WriteString(UntrustedDataCloseTag)
 	return b.String()
+}
+
+// WrapUntrustedDataWithNonce is WrapUntrustedData with an explicit nonce in the
+// opening fence tag. The nonce is a marker, not a secret; target content is
+// still escaped so it cannot forge either the opening or closing tag.
+func WrapUntrustedDataWithNonce(source, sha256Hex, content, nonce string) string {
+	nonce = strings.TrimSpace(nonce)
+	if nonce == "" {
+		return WrapUntrustedData(source, sha256Hex, content)
+	}
+	var b strings.Builder
+	b.Grow(len(content) + len(source) + len(sha256Hex) + len(nonce) + 112)
+	b.WriteString(UntrustedDataOpenTag)
+	b.WriteString(` nonce="`)
+	b.WriteString(escapeFenceAttr(nonce))
+	b.WriteString(`" source="`)
+	b.WriteString(escapeFenceAttr(source))
+	b.WriteString(`" sha256="`)
+	b.WriteString(escapeFenceAttr(sha256Hex))
+	b.WriteString(`">`)
+	b.WriteString(EscapeUntrustedDataContent(content))
+	b.WriteString(UntrustedDataCloseTag)
+	return b.String()
+}
+
+// IsUntrustedDataFence reports whether content already contains a canonical
+// untrusted-data fence. Used to avoid double-wrapping tool-level fences.
+func IsUntrustedDataFence(content string) bool {
+	return strings.Contains(content, UntrustedDataOpenTag) && strings.Contains(content, untrustedDataCloseRaw)
 }

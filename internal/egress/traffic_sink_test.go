@@ -161,12 +161,19 @@ func TestGatewayTrafficStoreWinsOverSink(t *testing.T) {
 	}))
 	defer target.Close()
 	parsedTarget, _ := url.Parse(target.URL)
-	policy := platform.ScopePolicy{Include: []string{parsedTarget.Host}, AllowPrivateIPs: true}
+	task, err := store.CreateTask(ctx, platform.CreateTaskInput{
+		Goal:        "traffic store wins over sink",
+		ScopePolicy: &platform.ScopePolicy{Include: []string{parsedTarget.Host}, AllowPrivateIPs: true},
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	policy := task.ScopePolicy
 	var sinkCalls int
 	gw, err := New(ctx, Config{
 		TrafficStore: store,
 		Resolver: func(context.Context) (string, platform.ScopePolicy, bool, error) {
-			return "task-store", policy, true, nil
+			return task.ID, policy, true, nil
 		},
 		TrafficSink: func(platform.Traffic) { sinkCalls++ },
 	})
@@ -188,7 +195,7 @@ func TestGatewayTrafficStoreWinsOverSink(t *testing.T) {
 	if sinkCalls != 0 {
 		t.Fatalf("TrafficSink called %d times while TrafficStore was set", sinkCalls)
 	}
-	records, err := store.ListTraffic(ctx, platform.TrafficFilter{TaskID: "task-store"})
+	records, err := store.ListTraffic(ctx, platform.TrafficFilter{TaskID: task.ID})
 	if err != nil || len(records) != 1 || records[0].Path != "/local" {
 		t.Fatalf("store traffic = %+v err=%v", records, err)
 	}

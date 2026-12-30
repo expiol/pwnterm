@@ -110,6 +110,7 @@ type runningTask struct {
 	wakeCh     chan struct{}
 	totalTurns atomic.Int32
 	done       chan struct{}
+	budget     *taskBudgetLedger
 
 	rootMu    sync.Mutex
 	rootRunID string
@@ -464,6 +465,7 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 		return
 	}
 	rt.initFindingsBaseline(task.Stats.Findings)
+	rt.budget = newTaskBudgetLedger(task.Budget)
 
 	maxTotalTurns := task.Budget.MaxTotalTurns
 	maxParallel := task.Budget.MaxParallelWorkers
@@ -493,6 +495,11 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 			return
 		}
 		rt.observeTaskFindings(freshTask.Stats.Findings)
+		if exhausted, reason := rt.budget.exhausted(); exhausted {
+			_, _ = store.SetTaskStatus(ctx, rt.taskID, platform.TaskPaused)
+			s.emit(Event{Kind: EventTaskCompleted, TaskID: rt.taskID, Title: "预算耗尽，已暂停等待收尾", Detail: reason})
+			return
+		}
 		if maxTotalTurns > 0 && int(rt.totalTurns.Load()) >= maxTotalTurns {
 			_, _ = store.SetTaskStatus(ctx, rt.taskID, platform.TaskPaused)
 			s.emit(Event{Kind: EventTaskCompleted, TaskID: rt.taskID, Title: "达到用户设定的轮数上限，已暂停", Detail: fmt.Sprintf("turns=%d", rt.totalTurns.Load())})
@@ -754,7 +761,7 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 		primaryTargetModel(plannerTargets), sessionID, "",
 	)
 
-	engine := query.NewQueryEngine(query.QueryEngineConfig{
+	cfg := query.QueryEngineConfig{
 		Cwd:             s.cfg.Cwd,
 		Tools:           plannerTools,
 		MaxTurns:        0,
@@ -792,7 +799,9 @@ func (s *Scheduler) runPlannerPass(ctx context.Context, rt *runningTask, task pl
 			rt.totalTurns.Add(1)
 			s.recordWorkerToolTrace(task.ID, platform.WorkerKindPlanner, sessionID, "planner", "", ev)
 		},
-	})
+	}
+	s.applyTaskBudget(rt, task, &cfg)
+	engine := query.NewQueryEngine(cfg)
 
 	userMsg := "Inspect the Live Situation Board and queue the highest-value bounded investigation hypotheses with propose_hypothesis. If all in-scope goals are verified or exhausted, call goal_met."
 	if len(directives) > 0 {
@@ -822,7 +831,7 @@ func (s *Scheduler) runChallengerPass(ctx context.Context, rt *runningTask, task
 		primaryTargetModel(challengerTargets), sessionID, "",
 	)
 
-	engine := query.NewQueryEngine(query.QueryEngineConfig{
+	cfg := query.QueryEngineConfig{
 		Cwd:             s.cfg.Cwd,
 		Tools:           challengerTools,
 		MaxTurns:        0,
@@ -855,7 +864,9 @@ func (s *Scheduler) runChallengerPass(ctx context.Context, rt *runningTask, task
 			}
 			s.recordWorkerToolTrace(task.ID, platform.WorkerKindPlanner, sessionID, "challenger", "", ev)
 		},
-	})
+	}
+	s.applyTaskBudget(rt, task, &cfg)
+	engine := query.NewQueryEngine(cfg)
 
 	userMsg := "Audit search_worker_traces and the Live Situation Board's Falsified / Stalled Dead-Ends for: (1) unverified assumptions about backend tech or filters without source/header proof, (2) contradictions between raw worker tool traces and recorded conclusions, and (3) over-generalized negative tests (testing one parameter/route and ruling out the whole surface). If a concrete blindspot exists, queue 1-2 orthogonal counter-hypotheses with propose_hypothesis (and record key constraints with memory_note if helpful); otherwise do not queue duplicate hypotheses."
 	_, resMsg, err := engine.RunToCompletionResult(ctx, userMsg)
@@ -1075,7 +1086,7 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 		primaryTargetModel(workerTargets), sessionID, hyp.ID,
 	)
 
-	engine := query.NewQueryEngine(query.QueryEngineConfig{
+	cfg := query.QueryEngineConfig{
 		Cwd:                s.cfg.Cwd,
 		Tools:              workerTools,
 		MaxTurns:           hyp.MaxTurns,
@@ -1134,7 +1145,9 @@ func (s *Scheduler) runBranchWorker(parentCtx context.Context, rt *runningTask, 
 				stagnantCount = 0
 			}
 		},
-	})
+	}
+	s.applyTaskBudget(rt, task, &cfg)
+	engine := query.NewQueryEngine(cfg)
 
 	workerPrompt := fmt.Sprintf("Execute hypothesis %s (%s). Verify or falsify within authorized scope and record outcome with update_hypothesis.", hyp.ID, hyp.Title)
 	summary, resMsg, runErr := engine.RunToCompletionResult(workerCtx, workerPrompt)

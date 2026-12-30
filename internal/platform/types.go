@@ -176,6 +176,14 @@ type TaskBudget struct {
 	MaxParallelWorkers int     `json:"maxParallelWorkers,omitempty"`
 	MaxCostUSD         float64 `json:"maxCostUsd,omitempty"`
 	MaxCostCNY         float64 `json:"maxCostCny,omitempty"`
+	// ARTEX-style explicit token/turn budgets. Zero means unlimited; PwnTerm
+	// does not apply a hidden default cap.
+	MaxTokens        int64   `json:"maxTokens,omitempty"`
+	MaxLLMTurns      int     `json:"maxLlmTurns,omitempty"`
+	MaxIntentTokens  int64   `json:"maxIntentTokens,omitempty"`
+	MaxIntentTurns   int     `json:"maxIntentTurns,omitempty"`
+	MaxIntentCostUSD float64 `json:"maxIntentCostUsd,omitempty"`
+	MaxIntentCostCNY float64 `json:"maxIntentCostCny,omitempty"`
 }
 
 // Identity holds one named role's authentication material for multi-identity replay/diff.

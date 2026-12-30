@@ -175,10 +175,11 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		if t.set.fleet == nil {
 			return nil, fmt.Errorf("fleet node %q requested, but no fleet coordinator is active", targetNode)
 		}
-		roeHash := ""
-		if roe, rerr := t.set.service.Store().GetActiveRoE(ctx, taskID); rerr == nil {
-			roeHash = roe.Hash
+		roe, rerr := t.set.service.Store().GetActiveRoE(ctx, taskID)
+		if rerr != nil {
+			return nil, fmt.Errorf("cannot load active RoE for task %s: %w", taskID, rerr)
 		}
+		roeHash := roe.Hash
 		remoteResp, rerr := t.set.fleet.HTTPRequestOnNode(ctx, targetNode, targetVia, fleet.RemoteHTTPRequest{
 			TaskID:          taskID,
 			Method:          method,

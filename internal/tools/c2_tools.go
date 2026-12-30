@@ -183,7 +183,7 @@ func c2StopSchema() map[string]any {
 // escapes any attempt by the provider to close the tag early.
 func c2WrapUntrusted(pluginID, content string) string {
 	sum := sha256.Sum256([]byte(content))
-	return sanitize.WrapUntrustedData("plugin:"+pluginID, hex.EncodeToString(sum[:]), content)
+	return sanitize.WrapUntrustedDataWithNonce("plugin:"+pluginID, hex.EncodeToString(sum[:]), content, sanitize.ProcessNonce())
 }
 
 func formatC2Sessions(res c2broker.ListSessionsResult) string {

@@ -1100,18 +1100,6 @@ func (a *App) applyCLIProvidedRoE() error {
 // 4. Cross-Boundary Taint Guard & Prompt Injection Detection (TRUST-03 / TRUST-04)
 // =============================================================================
 
-var targetDataProducingTools = map[string]bool{
-	"http_request":          true,
-	"WebFetch":              true,
-	"traffic_replay_matrix": true,
-	"run_oracle":            true,
-	"traffic_search":        true,
-	"session_open":          true,
-	"session_send":          true,
-	"session_read":          true,
-	"sync_recon":            true,
-}
-
 func (a *App) observeToolOutputForTaint(ctx context.Context, toolName, rawOutput string) {
 	taskID := ""
 	if a != nil {
@@ -1124,7 +1112,8 @@ func (a *App) observeToolOutputForTaintScoped(ctx context.Context, runID, taskID
 	if a == nil || strings.TrimSpace(rawOutput) == "" {
 		return
 	}
-	isTargetSource := targetDataProducingTools[toolName] || strings.Contains(rawOutput, "<untrusted_target_data")
+	isTargetSource := (tools.IsTargetFacingToolName(toolName) && toolName != constants.ToolBash) ||
+		strings.Contains(rawOutput, "<untrusted_target_data")
 	if toolName == constants.ToolBash {
 		// Any Bash output carrying network responses or untrusted fences also taints the session.
 		lower := strings.ToLower(rawOutput)

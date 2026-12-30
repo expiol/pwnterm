@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/expiol/pwnterm/internal/constants"
 	"github.com/expiol/pwnterm/internal/fleet"
+	"github.com/expiol/pwnterm/internal/sandbox"
 	"github.com/expiol/pwnterm/internal/storage"
 	"github.com/expiol/pwnterm/internal/tasks"
 	"github.com/expiol/pwnterm/internal/types"
@@ -28,6 +30,7 @@ type BashTool struct {
 	activeTaskID func() string
 	pinnedNode   string
 	pinnedVia    string
+	sandboxMode  string
 }
 
 var stderrDevNullRedirectRE = regexp.MustCompile(`(?:^|[\s;|&()])(?:2|&)\s*>>?\s*["']?/dev/null["']?(?:[\s;|&()]|$)`)
@@ -66,6 +69,97 @@ func (t *BashTool) SetFleet(exec fleet.FleetExecutor, activeTaskID func() string
 	t.activeTaskID = activeTaskID
 	t.pinnedNode = pinnedNode
 	t.pinnedVia = pinnedVia
+}
+
+// SetBashSandboxMode sets off|auto|required for this Bash tool. An empty value
+// falls back to PWNTERM_BASH_SANDBOX, then to auto (sandbox when the host
+// backend is available). Operators can force off or required explicitly.
+func (t *BashTool) SetBashSandboxMode(mode string) {
+	t.sandboxMode = strings.TrimSpace(mode)
+}
+
+func (t *BashTool) bashSandboxMode() (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(t.sandboxMode))
+	if mode == "" {
+		mode = strings.ToLower(strings.TrimSpace(os.Getenv("PWNTERM_BASH_SANDBOX")))
+	}
+	switch mode {
+	case "off", "0", "false", "no":
+		return "off", nil
+	case "":
+		return "auto", nil
+	case "required", "strict", "on", "1", "true", "yes":
+		return "required", nil
+	case "auto":
+		if err := sandbox.Available(); err != nil {
+			return "off", nil
+		}
+		return "required", nil
+	default:
+		return "", fmt.Errorf("unsupported PWNTERM_BASH_SANDBOX mode %q (use off, auto, or required)", mode)
+	}
+}
+
+func buildBashSandboxSpec(shell, shellFlag, command, dir, scratchpad string) sandbox.Spec {
+	if strings.TrimSpace(dir) == "" {
+		dir, _ = os.Getwd()
+	}
+	ro := make([]string, 0, 12)
+	for _, p := range []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt/homebrew", "/usr/local", "/etc", "/private/etc", "/private/var/select", "/System", "/Library", "/dev"} {
+		if _, err := os.Stat(p); err == nil {
+			ro = append(ro, p)
+		}
+	}
+	if hostHome := strings.TrimSpace(os.Getenv("HOME")); hostHome != "" {
+		for _, rel := range []string{"go/bin", ".local/bin", ".cargo/bin"} {
+			if p := filepath.Join(hostHome, rel); p != "" {
+				if _, err := os.Stat(p); err == nil {
+					ro = append(ro, p)
+				}
+			}
+		}
+	}
+	rw := make([]string, 0, 3)
+	for _, p := range []string{dir, scratchpad} {
+		if strings.TrimSpace(p) != "" {
+			rw = append(rw, p)
+		}
+	}
+	return sandbox.Spec{
+		Argv:              []string{shell, shellFlag, command},
+		ReadOnlyPaths:     ro,
+		ReadWritePaths:    rw,
+		Network:           true,
+		AllowSubprocesses: true,
+	}
+}
+
+func sandboxBashEnv(env []string, scratchpad string) []string {
+	scratchpad = strings.TrimSpace(scratchpad)
+	if scratchpad == "" {
+		return env
+	}
+	out := make([]string, 0, len(env)+2)
+	seenHome, seenTmp := false, false
+	for _, item := range env {
+		switch {
+		case strings.HasPrefix(item, "HOME="):
+			out = append(out, "HOME="+scratchpad)
+			seenHome = true
+		case strings.HasPrefix(item, "TMPDIR="):
+			out = append(out, "TMPDIR="+scratchpad)
+			seenTmp = true
+		default:
+			out = append(out, item)
+		}
+	}
+	if !seenHome {
+		out = append(out, "HOME="+scratchpad)
+	}
+	if !seenTmp {
+		out = append(out, "TMPDIR="+scratchpad)
+	}
+	return out
 }
 
 func (t *BashTool) backgroundContext() context.Context {
@@ -291,6 +385,19 @@ func (t *BashTool) Call(ctx context.Context, args json.RawMessage, toolCtx *type
 			"HTTPS_PROXY="+httpViaURL,
 			"https_proxy="+httpViaURL,
 		)
+	}
+	if mode, merr := t.bashSandboxMode(); merr != nil {
+		return &types.ToolResult{Error: merr, ToolUseID: toolUseID}, nil
+	} else if mode == "required" {
+		sandboxEnv := cmd.Env
+		spec := buildBashSandboxSpec(shell, shellFlag, input.Command, dir, scratchpad)
+		argv, werr := sandbox.Wrap(spec)
+		if werr != nil {
+			return &types.ToolResult{Error: fmt.Errorf("bash OS sandbox unavailable: %w", werr), ToolUseID: toolUseID}, nil
+		}
+		cmd = exec.Command(argv[0], argv[1:]...)
+		cmd.Dir = dir
+		cmd.Env = sandboxBashEnv(sandboxEnv, scratchpad)
 	}
 	configureCommandProcessGroup(cmd)
 

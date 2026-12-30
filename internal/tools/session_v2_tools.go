@@ -125,7 +125,7 @@ func sessionV2Manager(mgr *runtime.SessionManager) error {
 
 func wrapSessionOutput(sessionID, text string) string {
 	sum := sha256.Sum256([]byte(text))
-	return sanitize.WrapUntrustedData("session:"+sessionID, hex.EncodeToString(sum[:]), text)
+	return sanitize.WrapUntrustedDataWithNonce("session:"+sessionID, hex.EncodeToString(sum[:]), text, sanitize.ProcessNonce())
 }
 
 func truncateOutputBytes(text string, maxBytes int) string {
@@ -141,7 +141,7 @@ func truncateOutputBytes(text string, maxBytes int) string {
 
 func wrapListenerEventText(source, text string) string {
 	sum := sha256.Sum256([]byte(text))
-	return sanitize.WrapUntrustedData(source, hex.EncodeToString(sum[:]), text)
+	return sanitize.WrapUntrustedDataWithNonce(source, hex.EncodeToString(sum[:]), text, sanitize.ProcessNonce())
 }
 
 func formatRemoteListenerEvent(scopedID string, ev fleet.RemoteListenerEvent) string {

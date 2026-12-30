@@ -566,7 +566,11 @@ func (a *App) evaluateRoEAction(ctx context.Context, taskID, toolName string, in
 	}
 	rv, rerr := a.platform.Store().GetActiveRoE(ctx, taskID)
 	if rerr != nil {
-		return nil
+		a.appendPolicyDecisionAuditForTask(ctx, taskID, platform.DecisionDeny, "roe.resolve_error", "cannot load active RoE: "+rerr.Error(), toolName, cls.Technique)
+		return &types.PermissionDecision{
+			Behavior: types.PermissionBehaviorDeny,
+			Message:  "blocked: cannot load active RoE for task " + taskID + ": " + rerr.Error(),
+		}
 	}
 	verdict := rv.RoE.EvaluateAction(cls, time.Now())
 	switch verdict.Outcome {

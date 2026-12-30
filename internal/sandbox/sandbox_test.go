@@ -425,6 +425,21 @@ func TestSeatbeltEscapesQuoteAndBackslashInPaths(t *testing.T) {
 	}
 }
 
+func TestSeatbeltAllowsSubprocessesWhenRequested(t *testing.T) {
+	spec, _, _, _, _ := testSpec(t)
+	spec.AllowSubprocesses = true
+	rs, err := resolveSpec(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := seatbeltProfile(rs, spec)
+	for _, want := range []string{"(allow process-exec)", "(allow process-fork)", "(allow signal)"} {
+		if !strings.Contains(profile, want) {
+			t.Fatalf("subprocess profile missing %q:\n%s", want, profile)
+		}
+	}
+}
+
 func TestBwrapArgvShape(t *testing.T) {
 	spec, _, pkgDir, privDir, target := testSpec(t)
 	rs, err := resolveSpec(spec)

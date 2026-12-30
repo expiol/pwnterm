@@ -75,13 +75,17 @@ type ToolExecutionOptions struct {
 	// tool_result events, auto-capturing CAS artifacts/attempts, and injecting
 	// [ref: attempt=... artifact=...] headers or untrusted data fences.
 	AfterToolExecute func(ctx context.Context, block ToolUseBlock, tool types.Tool, before *ToolBeforeOutcome, rawOutput string, result ToolExecutionResult) ToolExecutionResult
-	GetAppState      func() any
-	SetAppState      types.SetAppStateFunc
-	ReadFileState    types.FileStateCache
-	Messages         []types.Message
-	ParentMessage    *types.Message
-	OnProgress       func(progress any)
-	OnResult         func(ToolExecutionResult)
+	// FenceTargetOutput, when non-nil, wraps model-facing target output. It is
+	// applied only to the ToolResultMessage returned to the model; OnResult and
+	// durable event content keep the unwrapped value.
+	FenceTargetOutput func(toolName, content string) string
+	GetAppState       func() any
+	SetAppState       types.SetAppStateFunc
+	ReadFileState     types.FileStateCache
+	Messages          []types.Message
+	ParentMessage     *types.Message
+	OnProgress        func(progress any)
+	OnResult          func(ToolExecutionResult)
 	// Background carries the operator's background-request control channel to
 	// tools that can detach a running foreground operation (Bash).
 	Background *types.BackgroundControl
@@ -177,10 +181,14 @@ func (s *ToolExecutionService) RunToolUseBatch(ctx context.Context, blocks []Too
 			break
 		}
 		result := results[i]
+		content := result.Content
+		if options.FenceTargetOutput != nil && content != "" && result.Decision != "skipped" {
+			content = options.FenceTargetOutput(block.Name, content)
+		}
 		messages = append(messages, ToolResultMessage{
 			Role:      "user",
 			ToolUseID: block.ID,
-			Content:   result.Content,
+			Content:   content,
 			Images:    result.Images,
 			IsError:   result.IsError,
 		})

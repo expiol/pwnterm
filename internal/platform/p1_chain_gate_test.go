@@ -681,16 +681,17 @@ func TestTargetGateDiscoveryAutoApproveAndPending(t *testing.T) {
 		t.Fatalf("apex-scope subdomain target = %+v, want pending", row)
 	}
 
-	// 7. Path-qualified / wildcard / CIDR includes are not exact host enums.
+	// 7. Explicit host entries (including path/URL-qualified ones) name the host;
+	// wildcard, CIDR and apex-implied subdomains do not.
 	policy := ScopePolicy{Include: []string{"path.example.test/admin", "https://path2.example.test/admin/*", "*.wild.example.test", "10.0.0.0/24", "exact.example.test", "https://url.example.test:8443"}}
-	for _, host := range []string{"path.example.test", "path2.example.test", "api.wild.example.test", "10.0.0.7", "sub.exact.example.test"} {
-		if exactScopeIncludesHost(policy, host) {
-			t.Fatalf("exactScopeIncludesHost(%q) = true, want false", host)
+	for _, host := range []string{"api.wild.example.test", "10.0.0.7", "sub.exact.example.test"} {
+		if scopeNamesHost(policy, host) {
+			t.Fatalf("scopeNamesHost(%q) = true, want false", host)
 		}
 	}
-	for _, host := range []string{"exact.example.test", "url.example.test"} {
-		if !exactScopeIncludesHost(policy, host) {
-			t.Fatalf("exactScopeIncludesHost(%q) = false, want true", host)
+	for _, host := range []string{"path.example.test", "path2.example.test", "exact.example.test", "url.example.test"} {
+		if !scopeNamesHost(policy, host) {
+			t.Fatalf("scopeNamesHost(%q) = false, want true", host)
 		}
 	}
 }

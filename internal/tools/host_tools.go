@@ -55,6 +55,9 @@ type HostTools struct {
 	// session (used by node-pinned sub-agent workers spawned via dispatch_node_task).
 	PinnedNode string
 	PinnedVia  string
+	// BashSandboxMode is off|auto|required for core Bash. Empty keeps the tool
+	// default (auto / PWNTERM_BASH_SANDBOX).
+	BashSandboxMode string
 	// ConfirmRoE asks the operator to confirm a proposed Rules of Engagement
 	// draft before it can become active.
 	ConfirmRoE func(ctx context.Context, draft platform.RoEVersion) (bool, error)
@@ -114,6 +117,7 @@ func RegisterHostTools(r *Registry, host HostTools) {
 		bashTool := NewBashToolWithManager(host.TaskManager)
 		bashTool.SetBackgroundContext(host.BackgroundContext)
 		bashTool.SetFleet(host.Fleet, activeTaskFn, host.PinnedNode, host.PinnedVia)
+		bashTool.SetBashSandboxMode(host.BashSandboxMode)
 		r.Register(bashTool)
 		agentTool := NewAgentTool(host.TaskManager, host.SubAgentRunner)
 		agentTool.SetBackgroundContext(host.BackgroundContext)
@@ -130,6 +134,7 @@ func RegisterHostTools(r *Registry, host HostTools) {
 		bashTool := NewBashTool()
 		bashTool.SetBackgroundContext(host.BackgroundContext)
 		bashTool.SetFleet(host.Fleet, activeTaskFn, host.PinnedNode, host.PinnedVia)
+		bashTool.SetBashSandboxMode(host.BashSandboxMode)
 		r.Register(bashTool)
 	}
 	r.Register(NewAskUserQuestionTool(host.AskUser))

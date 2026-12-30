@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [Unreleased]
+
+### Added
+
+- **Evidence-Carrying Harness P0 hardening**: fail-closed target-gate and RoE read errors; nonce-tagged target-output fencing across HTTP/raw/browser/session/MCP/C2/Bash; resume manifest for loaded tools, skills, compaction and token calibration; shared explicit ARTEX-style task/intent token, turn and cost budgets with forced stop/wrap-up; task-isolated sessions by default (`--session-continuous` opt-in); and an `off|auto|required` OS sandbox for core Bash (default `auto` when a backend is available). See [docs/P0-HARNESS-HARDENING.md](docs/P0-HARNESS-HARDENING.md).
+
 ## [3.10.0] - 2026-12-30
 
 ### Added

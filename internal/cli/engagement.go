@@ -825,6 +825,30 @@ func buildBudgetPatch(base platform.TaskBudget, req tools.EngagementConfigReques
 		b.MaxCostCNY = *req.MaxCostCNY
 		changed = true
 	}
+	if req.MaxTokens != nil && *req.MaxTokens >= 0 {
+		b.MaxTokens = *req.MaxTokens
+		changed = true
+	}
+	if req.MaxLLMTurns != nil && *req.MaxLLMTurns >= 0 {
+		b.MaxLLMTurns = *req.MaxLLMTurns
+		changed = true
+	}
+	if req.MaxIntentTokens != nil && *req.MaxIntentTokens >= 0 {
+		b.MaxIntentTokens = *req.MaxIntentTokens
+		changed = true
+	}
+	if req.MaxIntentTurns != nil && *req.MaxIntentTurns >= 0 {
+		b.MaxIntentTurns = *req.MaxIntentTurns
+		changed = true
+	}
+	if req.MaxIntentCostUSD != nil && *req.MaxIntentCostUSD >= 0 {
+		b.MaxIntentCostUSD = *req.MaxIntentCostUSD
+		changed = true
+	}
+	if req.MaxIntentCostCNY != nil && *req.MaxIntentCostCNY >= 0 {
+		b.MaxIntentCostCNY = *req.MaxIntentCostCNY
+		changed = true
+	}
 	if !changed {
 		return nil
 	}

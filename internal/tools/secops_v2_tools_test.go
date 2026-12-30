@@ -836,6 +836,7 @@ func TestProxyURLNonLoopbackSSRFAndPinnedEgressRejection(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store2.Close() })
 	svc2 := platform.NewService(store2)
+	gateOff := false
 	taskNoPriv, err := store2.CreateTask(context.Background(), platform.CreateTaskInput{
 		Name: "No Private IP Pivot",
 		Goal: "Block local proxy private IP pivot",
@@ -843,6 +844,7 @@ func TestProxyURLNonLoopbackSSRFAndPinnedEgressRejection(t *testing.T) {
 			Include:         []string{"*"},
 			AllowPrivateIPs: false,
 		},
+		TargetGateEnabled: &gateOff,
 	})
 	if err != nil {
 		t.Fatalf("create taskNoPriv: %v", err)
@@ -968,6 +970,9 @@ func TestBrowserTrafficBridgeFailClosedAndSyncFromBrowserCookieIsolation(t *test
 
 	// Wildcard scope "*.target.test" permits RFC-6265 parent ".target.test" cookie while still blocking sibling & third-party cookies.
 	_, wildStore, wildTask, wildSet := openSecOpsV2TestWorkspace(t, []string{"*.target.test"})
+	if _, err := wildStore.ApproveTarget(context.Background(), wildTask.ID, "app.target.test", "operator", "cookie-sync test target"); err != nil {
+		t.Fatalf("approve wildcard cookie target: %v", err)
+	}
 	wildIDTool := newIdentitySessionTool(wildSet, nil)
 	wildIDTool.extractBrowserAuth = scopedIDTool.extractBrowserAuth
 	if _, err := wildIDTool.Call(context.Background(), mustJSON(t, map[string]any{

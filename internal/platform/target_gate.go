@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"strings"
 	"time"
 )
@@ -26,9 +25,10 @@ import (
 //     newly discovered subdomain: it starts pending (intended).
 //   - Rediscovery/update never changes state (INSERT OR IGNORE). A denied host
 //     stays denied.
-//   - No target record means "not discovered/registered"; scope/RoE still
-//     applies. That is a documented known limitation (host-level, not per-URL,
-//     not per-port).
+//   - No target record means "not discovered/registered" and the gate fails
+//     closed: only a host explicitly enumerated as an exact include (or an
+//     operator-approved host) may be reached. Wildcard/CIDR/path patterns do
+//     not authorize a first contact; the host must be approved first.
 //   - Only the operator can approve/deny (CLI `pwnterm target ...` or slash
 //     `/targets`, `/target approve|deny`). No agent-callable approval tool
 //     exists. Disabling the whole gate through configure_engagement requires
@@ -44,8 +44,8 @@ const (
 
 // Derived target gate states that are not stored in target_approvals.
 const (
-	// TargetGateUnregistered means no target record exists: the gate does not
-	// block (scope/RoE only).
+	// TargetGateUnregistered means no target record exists and the host is not
+	// explicitly enumerated in exact scope: the gate blocks until approval.
 	TargetGateUnregistered = "unregistered"
 	// TargetGateDisabled means the task disabled the gate; discovery still
 	// records rows but the gate never blocks.
@@ -120,77 +120,57 @@ func isCIDREntry(entry string) bool {
 	return err == nil
 }
 
-// entryHasPath reports whether a scope include entry is path-qualified. A
-// path-scoped include is not an explicit host enumeration for the gate.
-func entryHasPath(entry string) bool {
-	if strings.Contains(entry, "://") {
-		u, err := url.Parse(entry)
-		if err == nil {
-			p := strings.TrimSpace(u.Path)
-			return p != "" && p != "/"
-		}
-	}
-	return strings.Contains(strings.TrimSuffix(entry, "/"), "/")
-}
-
-// exactScopeIncludesHost reports whether the host is explicitly enumerated as
-// an exact host in ScopePolicy.Include. Wildcards ("*.example.com", "*"),
-// path-scoped entries and CIDR ranges do not count: they authorize by pattern,
-// not by naming the discovered host. Apex entries ("example.com") match only the
-// apex itself here, even though EvaluateScope also lets them cover subdomains.
-func exactScopeIncludesHost(policy ScopePolicy, host string) bool {
+// scopeNamesHost reports whether a scope include entry explicitly names the
+// host. A URL or path-scoped include such as "https://api.example.test/v1"
+// names the host explicitly; wildcard and CIDR entries do not. This is used for
+// both first-contact target-gate decisions and discovered-asset auto-approval.
+func scopeNamesHost(policy ScopePolicy, host string) bool {
 	host = strings.ToLower(strings.TrimSpace(host))
 	if host == "" {
 		return false
 	}
 	for _, raw := range policy.Include {
 		entry := strings.TrimSpace(raw)
-		if entry == "" || entry == "*" || strings.Contains(entry, "*") {
+		if entry == "" || entry == "*" {
 			continue
 		}
 		if strings.HasPrefix(entry, "!") || strings.HasPrefix(entry, "-") {
 			continue
 		}
-		if isCIDREntry(entry) || entryHasPath(entry) {
+		if isCIDREntry(entry) {
 			continue
 		}
-		if TargetHost(entry) == host {
+		entryHost := TargetHost(entry)
+		if entryHost == "" || strings.Contains(entryHost, "*") {
+			continue
+		}
+		if entryHost == host {
 			return true
 		}
 	}
 	return false
 }
 
-// taskTargetGateEnabled reads the per-task target gate switch.
-func (s *Store) taskTargetGateEnabled(ctx context.Context, taskID string) (bool, error) {
-	var enabled int
-	if err := s.ReadDB().QueryRowContext(ctx,
-		`SELECT target_gate_enabled FROM tasks WHERE id = ?`, strings.TrimSpace(taskID)).Scan(&enabled); err != nil {
-		return false, err
-	}
-	return enabled != 0, nil
-}
-
 // CheckTargetGate resolves the target gate state for one egress target. It never
 // widens scope: callers must keep scope/RoE enforcement first and fail-closed.
+// An unregistered host is denied unless it is explicitly enumerated as an exact
+// host in ScopePolicy.Include.
 func (s *Store) CheckTargetGate(ctx context.Context, taskID, target string) (TargetGateDecision, error) {
 	taskID = strings.TrimSpace(taskID)
 	host := TargetHost(target)
-	dec := TargetGateDecision{TaskID: taskID, Host: host, State: TargetGateUnregistered, Allowed: true}
+	dec := TargetGateDecision{TaskID: taskID, Host: host, State: TargetGateUnregistered}
 	if taskID == "" || host == "" {
+		dec.Allowed = true
 		dec.Reason = "no task/host bound; target gate not applicable"
 		return dec, nil
 	}
-	enabled, err := s.taskTargetGateEnabled(ctx, taskID)
+	task, err := s.GetTask(ctx, taskID)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			dec.Reason = "task not found; target gate not applicable"
-			return dec, nil
-		}
-		return dec, err
+		return dec, fmt.Errorf("target gate: load task: %w", err)
 	}
-	if !enabled {
+	if !task.TargetGateEnabled {
 		dec.State = TargetGateDisabled
+		dec.Allowed = true
 		dec.Reason = "target gate disabled for task"
 		return dec, nil
 	}
@@ -200,9 +180,16 @@ func (s *Store) CheckTargetGate(ctx context.Context, taskID, target string) (Tar
 		FROM target_approvals WHERE task_id = ? AND host = ?`, taskID, host).
 		Scan(&state, &source, &feedback, &decidedBy, &decidedAt)
 	if errors.Is(err, sql.ErrNoRows) {
+		if scopeNamesHost(task.ScopePolicy, host) {
+			dec.State = TargetStateApproved
+			dec.Allowed = true
+			dec.Source = TargetSourceScopeInclude
+			dec.Reason = "target explicitly enumerated in scope"
+			return dec, nil
+		}
 		dec.State = TargetGateUnregistered
-		dec.Allowed = true
-		dec.Reason = "no target approval record; scope/RoE enforcement only"
+		dec.Allowed = false
+		dec.Reason = "target is not registered or explicitly enumerated; operator approval required"
 		return dec, nil
 	}
 	if err != nil {
@@ -432,7 +419,7 @@ func registerTargetForAsset(ctx context.Context, tx *sql.Tx, asset Asset) error 
 		source = TargetSourceKnownHost
 		decidedBy = "system"
 		decidedAt = ms(time.Now())
-	case exactScopeIncludesHost(policy, host):
+	case scopeNamesHost(policy, host):
 		state = TargetStateApproved
 		source = TargetSourceScopeInclude
 		decidedBy = "system"

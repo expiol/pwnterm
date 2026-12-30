@@ -80,6 +80,13 @@ type Config struct {
 	PromptProfile        string
 	ReadOnly             bool
 	DisallowedTools      []string
+	// SessionContinuous keeps conversation context across task switches. The
+	// default is task-isolated: switching tasks resets messages, taint and
+	// cost accumulators so one engagement cannot leak into another.
+	SessionContinuous bool
+	// BashSandbox is off|auto|required for the core Bash tool. Empty reads
+	// PWNTERM_BASH_SANDBOX; default auto (sandbox when available).
+	BashSandbox string
 }
 
 // App is the long-lived CLI session.
@@ -200,6 +207,15 @@ type App struct {
 
 // NewApp constructs an uninitialized CLI app.
 func NewApp(cfg *Config, version string) *App {
+	if cfg != nil && !cfg.SessionContinuous {
+		switch strings.ToLower(strings.TrimSpace(os.Getenv("PWNTERM_SESSION_CONTINUOUS"))) {
+		case "1", "true", "on", "yes":
+			cfg.SessionContinuous = true
+		}
+	}
+	if cfg != nil && strings.TrimSpace(cfg.BashSandbox) == "" {
+		cfg.BashSandbox = strings.TrimSpace(os.Getenv("PWNTERM_BASH_SANDBOX"))
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	app := &App{
 		config:          cfg,
@@ -211,6 +227,17 @@ func NewApp(cfg *Config, version string) *App {
 	}
 	app.toolLoader = tools.NewToolLoader(nil, app.activeSessionTools)
 	return app
+}
+
+func (a *App) resetSessionTaint() {
+	if a == nil {
+		return
+	}
+	a.taintMu.Lock()
+	a.sessionTainted = false
+	a.injectionDetected = false
+	a.taintSource = ""
+	a.taintMu.Unlock()
 }
 
 // mouseSelectDefault keeps native terminal trackpad/scrollback behavior as the
@@ -409,7 +436,7 @@ func (a *App) initEgressGateway() error {
 			}
 			rv, rerr := trafficStore.GetActiveRoE(ctx, current.ID)
 			if rerr != nil {
-				return current.ID, nil, false, nil
+				return current.ID, nil, false, fmt.Errorf("load active RoE for task %s: %w", current.ID, rerr)
 			}
 			enforce := len(rv.RoE.Targets.Include) > 0 || len(rv.RoE.TimeWindows) > 0 ||
 				len(rv.RoE.Targets.ForbiddenSystems) > 0 || rv.RoE.Authorization.KillSwitch ||
@@ -821,35 +848,47 @@ func (a *App) rebuildEngineInternal(preserveState bool) error {
 		}
 	}
 	nextEngine := query.NewQueryEngine(query.QueryEngineConfig{
-		Cwd:                   a.config.Cwd,
-		Tools:                 activeTools,
-		ToolsFunc:             a.visibleSessionTools,
-		MaxTurns:              maxTurns,
-		CostBudgetUSD:         a.costBudgetUSD,
-		CostBudgetCNY:         a.costBudgetCNY,
-		APIClient:             a.apiClient,
-		APIProvider:           a.effective.Provider,
-		APIBaseURL:            a.effective.BaseURL,
-		HookRegistry:          a.hookRegistry,
-		CanUseTool:            a.canUseTool,
-		SessionID:             a.sessionID,
-		PromptStyle:           string(a.style),
-		WorkflowMode:          workflow,
-		WorkflowModeFunc:      a.activeWorkflow,
-		TaskContext:           taskCtx,
-		TaskContextFunc:       buildTaskCtx,
-		CatalogSummary:        catalogSummary,
-		CatalogSummaryFunc:    a.catalogSummary,
-		ContextWindowTokens:   a.effective.ContextWindow,
-		ContextWindowSource:   a.effective.ContextWindowSource,
-		ContextReserveTokens:  a.effective.ContextReserveTokens,
-		KeepRecentTokens:      a.effective.KeepRecentTokens,
-		UserSpecifiedModel:    a.effective.Model,
-		ModelTargets:          a.buildModelTargets(),
-		RetryPolicy:           a.retryPolicy(),
-		DynamicSections:       a.staticPromptSections,
-		ContextSections:       a.dynamicContextSections,
-		SkillSections:         tools.SkillPromptSections,
+		Cwd:                  a.config.Cwd,
+		Tools:                activeTools,
+		ToolsFunc:            a.visibleSessionTools,
+		MaxTurns:             maxTurns,
+		CostBudgetUSD:        a.costBudgetUSD,
+		CostBudgetCNY:        a.costBudgetCNY,
+		APIClient:            a.apiClient,
+		APIProvider:          a.effective.Provider,
+		APIBaseURL:           a.effective.BaseURL,
+		HookRegistry:         a.hookRegistry,
+		CanUseTool:           a.canUseTool,
+		SessionID:            a.sessionID,
+		PromptStyle:          string(a.style),
+		WorkflowMode:         workflow,
+		WorkflowModeFunc:     a.activeWorkflow,
+		TaskContext:          taskCtx,
+		TaskContextFunc:      buildTaskCtx,
+		CatalogSummary:       catalogSummary,
+		CatalogSummaryFunc:   a.catalogSummary,
+		ContextWindowTokens:  a.effective.ContextWindow,
+		ContextWindowSource:  a.effective.ContextWindowSource,
+		ContextReserveTokens: a.effective.ContextReserveTokens,
+		KeepRecentTokens:     a.effective.KeepRecentTokens,
+		UserSpecifiedModel:   a.effective.Model,
+		ModelTargets:         a.buildModelTargets(),
+		RetryPolicy:          a.retryPolicy(),
+		DynamicSections:      a.staticPromptSections,
+		ContextSections:      a.dynamicContextSections,
+		SkillSections:        tools.SkillPromptSections,
+		SnapshotLoadedTools: func() []string {
+			if a.toolLoader == nil {
+				return nil
+			}
+			return a.toolLoader.LoadedNames()
+		},
+		RestoreLoadedTools: func(names []string) []string {
+			if a.toolLoader == nil {
+				return append([]string(nil), names...)
+			}
+			return a.toolLoader.RestoreLoaded(names)
+		},
 		Streaming:             true,
 		OnTrace:               a.recordTrace,
 		RunID:                 a.currentRunID(),
@@ -1111,6 +1150,18 @@ func (a *App) bindTask(taskID string) error {
 		// durable run and clears QueryEngine.RunID so subsequent turns/prompts
 		// allocate a fresh run owned by task.ID without cross-task rollout leaks.
 		a.closeActiveRunOnTaskChange("task_switched")
+		if a.config == nil || !a.config.SessionContinuous {
+			// Default: task-isolated. Drop the previous task's message surface,
+			// taint state and ToolSearch-loaded tools so one engagement cannot leak
+			// into another. Operators can opt into session continuity explicitly.
+			a.resetSessionTaint()
+			if a.toolLoader != nil {
+				a.toolLoader.ResetLoaded()
+			}
+			if err := a.resetEngine(); err != nil {
+				return err
+			}
+		}
 	} else if curRunID := a.currentRunID(); curRunID != "" && a.platform != nil && a.platform.Store() != nil {
 		// If the active run started unbound (Turn-0) and bound an engagement mid-run
 		// via configure_engagement, adopt the run and its JSONL rollout onto task.ID.
@@ -1162,6 +1213,7 @@ func (a *App) hostTools() tools.HostTools {
 		CatalogInstaller:  a,
 		ReadOnly:          a.isReadOnlySession(),
 		DisallowedTools:   a.disallowedTools(),
+		BashSandboxMode:   a.bashSandboxMode(),
 		MCPTools: func() []types.Tool {
 			if a.mcpManager == nil {
 				return nil
@@ -1169,6 +1221,13 @@ func (a *App) hostTools() tools.HostTools {
 			return tools.NewMCPTools(a.mcpManager)
 		},
 	}
+}
+
+func (a *App) bashSandboxMode() string {
+	if a == nil || a.config == nil {
+		return ""
+	}
+	return strings.TrimSpace(a.config.BashSandbox)
 }
 
 func (a *App) newSubAgentRunner() tools.AgentRunner {

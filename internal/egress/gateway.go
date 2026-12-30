@@ -106,6 +106,11 @@ var ErrTargetPendingApproval = errors.New("egress target pending operator approv
 // ErrTargetDenied is returned when the operator denied the target host.
 var ErrTargetDenied = errors.New("egress target denied by operator")
 
+// ErrTargetUnregistered is returned when a target has no approval record and is
+// not explicitly enumerated as an exact host in the task's scope. The gate fails
+// closed so wildcard/CIDR/path patterns cannot authorize a first contact.
+var ErrTargetUnregistered = errors.New("egress target not registered or explicitly authorized")
+
 // BlockedEvent records a single denied connection or request for telemetry and audit.
 type BlockedEvent struct {
 	TaskID string `json:"taskId,omitempty"`
@@ -588,6 +593,13 @@ func (g *Gateway) DialScoped(ctx context.Context, targetForScope, hostPort strin
 			}
 			g.recordBlockMeta(taskID, targetForScope, reason, "target_gate.denied", "", 0, false)
 			return nil, taskID, fmt.Errorf("%w: %s", ErrTargetDenied, reason)
+		case platform.TargetGateUnregistered:
+			reason := gate.Reason
+			if reason == "" {
+				reason = "target " + gate.Host + " is not registered or explicitly authorized"
+			}
+			g.recordBlockMeta(taskID, targetForScope, reason, "target_gate.unregistered", "", 0, false)
+			return nil, taskID, fmt.Errorf("%w: %s", ErrTargetUnregistered, reason)
 		}
 	}
 
@@ -1006,7 +1018,7 @@ func (g *Gateway) handleHTTPProxy(clientConn net.Conn, br *bufio.Reader) {
 	resp, roundErr := tr.RoundTrip(req)
 	if roundErr != nil {
 		status := http.StatusBadGateway
-		if errors.Is(roundErr, ErrScopeDenied) || errors.Is(roundErr, ErrTargetPendingApproval) || errors.Is(roundErr, ErrTargetDenied) {
+		if errors.Is(roundErr, ErrScopeDenied) || errors.Is(roundErr, ErrTargetPendingApproval) || errors.Is(roundErr, ErrTargetDenied) || errors.Is(roundErr, ErrTargetUnregistered) {
 			status = http.StatusForbidden
 		} else if errors.Is(roundErr, ErrWAFCircuitOpen) {
 			status = http.StatusTooManyRequests
@@ -1198,7 +1210,7 @@ func (g *Gateway) handleSOCKS5(clientConn net.Conn, br *bufio.Reader) {
 	upstream, _, err := g.DialScoped(socksCtx, hostPort, hostPort)
 	if err != nil {
 		rep := byte(0x05) // connection refused
-		if errors.Is(err, ErrScopeDenied) || errors.Is(err, ErrTargetPendingApproval) || errors.Is(err, ErrTargetDenied) {
+		if errors.Is(err, ErrScopeDenied) || errors.Is(err, ErrTargetPendingApproval) || errors.Is(err, ErrTargetDenied) || errors.Is(err, ErrTargetUnregistered) {
 			rep = 0x02 // connection not allowed by ruleset (RFC 1928!)
 		}
 		_, _ = clientConn.Write([]byte{0x05, rep, 0x00, 0x01, 0, 0, 0, 0, 0, 0})

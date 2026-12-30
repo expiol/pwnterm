@@ -489,7 +489,8 @@ func TestSessionV2PTYFencedSendAndLoopbackListener(t *testing.T) {
 	sendOut := mustInvokeV2Tool(t, toolsA[toolSessionSend], map[string]any{
 		"session_id": sessionID, "input": "echo V2_FENCED_MARKER", "wait_ms": 500, "read_limit": 16384,
 	})
-	if !strings.Contains(sendOut, `<untrusted_target_data source="session:`+sessionID+`" sha256=`) ||
+	if !strings.Contains(sendOut, `<untrusted_target_data nonce="`) ||
+		!strings.Contains(sendOut, `source="session:`+sessionID+`" sha256=`) ||
 		!strings.Contains(sendOut, "V2_FENCED_MARKER") || !strings.Contains(sendOut, "</untrusted_target_data>") {
 		t.Fatalf("session_send output not fenced as expected:\n%s", sendOut)
 	}

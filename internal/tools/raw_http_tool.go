@@ -231,7 +231,11 @@ func validateRawScopeAndGate(ctx context.Context, store *platform.Store, task pl
 	if ok, reason := platform.EvaluateScope(task.ScopePolicy, normalizedCheckURL); !ok {
 		return fmt.Errorf("normalized target %q is outside the authorized scope (%s)", platform.RedactURL(normalizedCheckURL), reason)
 	}
-	if roeVer, rerr := store.GetActiveRoE(ctx, task.ID); rerr == nil && !strings.HasPrefix(roeVer.ID, "default:") {
+	roeVer, rerr := store.GetActiveRoE(ctx, task.ID)
+	if rerr != nil {
+		return fmt.Errorf("cannot load active RoE for task %s: %w", task.ID, rerr)
+	}
+	if !strings.HasPrefix(roeVer.ID, "default:") {
 		enforce := len(roeVer.RoE.Targets.Include) > 0 || len(roeVer.RoE.TimeWindows) > 0 ||
 			len(roeVer.RoE.Targets.ForbiddenSystems) > 0 || roeVer.RoE.Authorization.KillSwitch ||
 			strings.TrimSpace(roeVer.RoE.Authorization.ExpiresAt) != ""

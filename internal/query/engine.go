@@ -2,6 +2,8 @@ package query
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,6 +63,19 @@ type QueryEngineConfig struct {
 	ConcludeOnMaxTurns bool
 	// PerRunBudgetUSD caps estimated USD spend for a single engine run (0/unset = unlimited).
 	PerRunBudgetUSD float64
+	// PerRunBudgetCNY caps estimated CNY spend for a single engine run.
+	PerRunBudgetCNY float64
+	// PerRunBudgetTokens caps prompt+output tokens for a single engine run.
+	PerRunBudgetTokens int64
+	// PerRunBudgetTurns caps model turns for a single engine run.
+	PerRunBudgetTurns int
+	// TokenBudget returns the task-wide token ceiling (0 = unlimited).
+	TokenBudget func() int64
+	// TurnBudget returns the task-wide LLM-turn ceiling (0 = unlimited).
+	TurnBudget func() int
+	// TaskBudgetUsage returns the shared task ledger (all workers), when the
+	// host provides one. Without it, task budgets use this engine's own usage.
+	TaskBudgetUsage func() SharedBudgetUsage
 	// CostBudgetUSD returns the task's max_cost_usd budget (0/unset = unlimited).
 	// The callback reads the live task budget so engagement updates take effect.
 	CostBudgetUSD func() float64
@@ -103,6 +118,12 @@ type QueryEngineConfig struct {
 	// to append the progressive skill catalog and any trigger-matched
 	// auto-loaded SKILL.md to the system prompt.
 	SkillSections func(userText string) []string
+	// SnapshotLoadedTools returns tools loaded through ToolSearch so the resume
+	// manifest can restore the same tool schema after a process restart.
+	SnapshotLoadedTools func() []string
+	// RestoreLoadedTools restores loaded tool names from the manifest and
+	// returns the names that could not be restored.
+	RestoreLoadedTools func([]string) []string
 	// Token-native context window and compaction budget. App resolves these
 	// from config/model metadata; zero values fall back to safe defaults.
 	ContextWindowTokens  int
@@ -250,6 +271,8 @@ type QueryEngine struct {
 	runStartCostUSD    float64
 	completedRuns      int
 	costWarningEmitted bool
+	targetOutputNonce  string
+	driftMu            sync.Mutex
 }
 
 // Usage tracks API usage.
@@ -264,6 +287,14 @@ type Usage struct {
 	PromptTokens int `json:"prompt_tokens,omitempty"`
 	// ReasoningTokens is the output-token subset spent on hidden reasoning.
 	ReasoningTokens int `json:"reasoning_tokens,omitempty"`
+}
+
+// SharedBudgetUsage is the scheduler's cross-worker task budget ledger.
+type SharedBudgetUsage struct {
+	Tokens  int64
+	Turns   int
+	CostUSD float64
+	CostCNY float64
 }
 
 // ContextTokens returns the total number of tokens that the latest model
@@ -450,6 +481,7 @@ func NewQueryEngine(config QueryEngineConfig) *QueryEngine {
 		contextAssistantIndex: -1,
 		tokenCalibration:      map[string]float64{},
 		background:            types.NewBackgroundControl(),
+		targetOutputNonce:     sanitize.ProcessNonce(),
 	}
 	if len(engine.targets) > 0 {
 		engine.activeTarget = 0
@@ -816,6 +848,10 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		_, _ = e.ensureDurableRunID(ctx, true)
 		if stop, msg := e.costBudgetStop(); stop {
 			e.emitErrorResult(output, turnCount, "cost_budget_reached", msg)
+			return
+		}
+		if stop, msg := e.tokenTurnBudgetStop(turnCount); stop {
+			e.emitErrorResult(output, turnCount, "budget_reached", msg)
 			return
 		}
 
@@ -1187,6 +1223,10 @@ func (e *QueryEngine) concludeOnMaxTurns(ctx context.Context, turnCount int, out
 	_, _ = e.ensureDurableRunID(ctx, true)
 	if stop, msg := e.costBudgetStop(); stop {
 		e.emitErrorResult(output, turnCount, "cost_budget_reached", msg)
+		return true
+	}
+	if stop, msg := e.tokenTurnBudgetStop(turnCount); stop {
+		e.emitErrorResult(output, turnCount, "budget_reached", msg)
 		return true
 	}
 	if e.caller == nil && len(e.targets) == 0 {
@@ -1796,16 +1836,16 @@ func (e *QueryEngine) runToolUseBatchWithHooks(ctx context.Context, blocks []api
 		})
 	}
 
-	var driftMu sync.Mutex
 	var driftAction, driftMsg string
 
 	msgs := services.NewToolExecutionService().RunToolUseBatchForTypes(ctx, toolBlocks, services.ToolExecutionOptions{
-		Cwd:           e.config.Cwd,
-		Tools:         e.activeTools(),
-		CanUseTool:    e.config.CanUseTool,
-		ReadFileState: e.readFileState,
-		Messages:      e.snapshotMessages(),
-		Background:    e.background,
+		Cwd:               e.config.Cwd,
+		Tools:             e.activeTools(),
+		CanUseTool:        e.config.CanUseTool,
+		ReadFileState:     e.readFileState,
+		Messages:          e.snapshotMessages(),
+		Background:        e.background,
+		FenceTargetOutput: e.fenceModelTargetOutput,
 		BeforeToolExecute: func(tCtx context.Context, b services.ToolUseBlock, tool types.Tool) (*services.ToolBeforeOutcome, error) {
 			return e.beforeToolExecuteHook(tCtx, b, tool)
 		},
@@ -1817,13 +1857,13 @@ func (e *QueryEngine) runToolUseBatchWithHooks(ctx context.Context, blocks []api
 			} else {
 				_, inHash = ComputeToolIdempotencyKey(e.activeRunID(), b.ID, b.Name, b.Input)
 			}
-			driftMu.Lock()
+			e.driftMu.Lock()
 			act, dmsg := e.drift.ObserveToolOutcome(b.Name, inHash, updated.IsError)
 			if act == "halt_blocked" || (act == "reground" && driftAction == "") {
 				driftAction = act
 				driftMsg = dmsg
 			}
-			driftMu.Unlock()
+			e.driftMu.Unlock()
 			return updated
 		},
 		GetAppState: func() any {
@@ -1942,25 +1982,73 @@ func (e *QueryEngine) currentRunCostUSD(totalUSD float64) float64 {
 // DeepSeek estimate (0 when the session only used USD-priced models).
 func (e *QueryEngine) costBudgetStop() (bool, string) {
 	perRunUSD := e.config.PerRunBudgetUSD
+	perRunCNY := e.config.PerRunBudgetCNY
 	limitUSD := e.costBudgetLimitUSD()
 	limitCNY := e.costBudgetLimitCNY()
-	if perRunUSD <= 0 && limitUSD <= 0 && limitCNY <= 0 {
+	if perRunUSD <= 0 && perRunCNY <= 0 && limitUSD <= 0 && limitCNY <= 0 {
 		return false, ""
 	}
 	usd, cny, _, _, _, _ := e.costTotals()
 	runUSD := e.currentRunCostUSD(usd)
+	taskUSD, taskCNY := usd, cny
+	if e.config.TaskBudgetUsage != nil {
+		shared := e.config.TaskBudgetUsage()
+		taskUSD, taskCNY = shared.CostUSD, shared.CostCNY
+	}
 	if perRunUSD > 0 && runUSD >= perRunUSD {
 		return true, fmt.Sprintf("estimated run cost $%.4f reached per-run budget per_run_budget_usd=$%g; stopping before the next model call", runUSD, perRunUSD)
 	}
-	if limitCNY > 0 && cny >= limitCNY {
-		return true, fmt.Sprintf("estimated cost ¥%.4f reached task budget max_cost_cny=¥%g; stopping before the next model call", cny, limitCNY)
+	if perRunCNY > 0 && cny >= perRunCNY {
+		return true, fmt.Sprintf("estimated run cost ¥%.4f reached per-run budget per_run_budget_cny=¥%g; stopping before the next model call", cny, perRunCNY)
 	}
-	if limitUSD > 0 && usd >= limitUSD {
-		msg := fmt.Sprintf("estimated cost $%.4f reached task budget max_cost_usd=$%g; stopping before the next model call", usd, limitUSD)
-		if cny > 0 {
-			msg = fmt.Sprintf("estimated cost ¥%.4f (≈$%.4f) reached task budget max_cost_usd=$%g; stopping before the next model call", cny, usd, limitUSD)
+	if limitCNY > 0 && taskCNY >= limitCNY {
+		return true, fmt.Sprintf("estimated task cost ¥%.4f reached task budget max_cost_cny=¥%g; stopping before the next model call", taskCNY, limitCNY)
+	}
+	if limitUSD > 0 && taskUSD >= limitUSD {
+		msg := fmt.Sprintf("estimated task cost $%.4f reached task budget max_cost_usd=$%g; stopping before the next model call", taskUSD, limitUSD)
+		if taskCNY > 0 {
+			msg = fmt.Sprintf("estimated task cost ¥%.4f (≈$%.4f) reached task budget max_cost_usd=$%g; stopping before the next model call", taskCNY, taskUSD, limitUSD)
 		}
 		return true, msg
+	}
+	return false, ""
+}
+
+// tokenTurnBudgetStop enforces explicit token and LLM-turn budgets. Zero or
+// absent limits are unlimited (no hidden default cap). Task-wide limits read
+// the shared scheduler ledger when present; per-run limits use this engine.
+func (e *QueryEngine) tokenTurnBudgetStop(turnCount int) (bool, string) {
+	perRunTokens := e.config.PerRunBudgetTokens
+	perRunTurns := e.config.PerRunBudgetTurns
+	limitTokens := int64(0)
+	if e.config.TokenBudget != nil {
+		limitTokens = e.config.TokenBudget()
+	}
+	limitTurns := 0
+	if e.config.TurnBudget != nil {
+		limitTurns = e.config.TurnBudget()
+	}
+	if perRunTokens <= 0 && perRunTurns <= 0 && limitTokens <= 0 && limitTurns <= 0 {
+		return false, ""
+	}
+	usage := e.getUsage()
+	ownTokens := int64(usage.PromptTokenCount() + usage.OutputTokens)
+	taskTokens, taskTurns := ownTokens, turnCount
+	if e.config.TaskBudgetUsage != nil {
+		shared := e.config.TaskBudgetUsage()
+		taskTokens, taskTurns = shared.Tokens, shared.Turns
+	}
+	if perRunTokens > 0 && ownTokens >= perRunTokens {
+		return true, fmt.Sprintf("run used %d tokens, reached per-run budget max_intent_tokens=%d; stopping before the next model call", ownTokens, perRunTokens)
+	}
+	if perRunTurns > 0 && turnCount >= perRunTurns {
+		return true, fmt.Sprintf("run used %d turns, reached per-run budget max_intent_turns=%d; stopping before the next model call", turnCount, perRunTurns)
+	}
+	if limitTokens > 0 && taskTokens >= limitTokens {
+		return true, fmt.Sprintf("task used %d tokens, reached task budget max_tokens=%d; stopping before the next model call", taskTokens, limitTokens)
+	}
+	if limitTurns > 0 && taskTurns >= limitTurns {
+		return true, fmt.Sprintf("task used %d LLM turns, reached task budget max_llm_turns=%d; stopping before the next model call", taskTurns, limitTurns)
 	}
 	return false, ""
 }
@@ -2956,11 +3044,15 @@ func (e *QueryEngine) saveSafePointCheckpoint(ctx context.Context, prefixHash st
 	if seq <= 0 {
 		return
 	}
+	summary := map[string]any{"last_seq": seq}
+	if manifest := marshalResumeManifest(e.buildResumeManifest()); manifest != "" {
+		summary["resume_manifest"] = json.RawMessage(manifest)
+	}
 	_, _ = e.config.Recorder.SaveCheckpoint(ctx, CheckpointRecord{
 		RunID:            e.activeRunID(),
 		Seq:              seq,
 		SurfaceStartSeq:  1,
-		SummaryJSON:      string(mustMarshalJSON(map[string]any{"last_seq": seq})),
+		SummaryJSON:      string(mustMarshalJSON(summary)),
 		BudgetUsageJSON:  encodeCheckpointBudget(usage, cost),
 		PromptPrefixHash: prefixHash,
 	})
@@ -3034,13 +3126,18 @@ func (e *QueryEngine) beforeToolExecuteHook(ctx context.Context, block services.
 }
 
 func isTargetFacingTool(name string) bool {
-	switch name {
-	case "http_request", "WebFetch", "traffic_replay_matrix", "Bash",
-		"session_open", "session_send", "session_read", "session_exec",
-		"listener_open", "sync_recon":
-		return true
+	return tools.IsTargetFacingToolName(name)
+}
+
+// fenceModelTargetOutput wraps target-facing tool output before it reaches the
+// model. The durable run event and UI result keep the raw output; only the
+// model-facing tool_result is fenced.
+func (e *QueryEngine) fenceModelTargetOutput(toolName, content string) string {
+	if content == "" || !tools.IsTargetFacingToolName(toolName) || sanitize.IsUntrustedDataFence(content) {
+		return content
 	}
-	return strings.HasPrefix(name, "mcp__")
+	sum := sha256.Sum256([]byte(content))
+	return sanitize.WrapUntrustedDataWithNonce(toolName, hex.EncodeToString(sum[:]), content, e.targetOutputNonce)
 }
 
 func classifySkippedToolDeny(block services.ToolUseBlock, errText string) string {
@@ -3264,6 +3361,10 @@ func (e *QueryEngine) Continue(ctx context.Context) (<-chan any, error) {
 	}
 	runID := e.activeRunID()
 	cp, fellBack, warnings, _ := e.config.Recorder.LatestCheckpoint(ctx, runID)
+	var manifest *ResumeManifest
+	if cp != nil {
+		manifest = parseResumeManifest(cp.SummaryJSON)
+	}
 	events, err := e.config.Recorder.ListEvents(ctx, runID, 1)
 	if err != nil {
 		return nil, fmt.Errorf("load run events for %s: %w", runID, err)
@@ -3296,6 +3397,11 @@ func (e *QueryEngine) Continue(ctx context.Context) (<-chan any, error) {
 	e.abortController.Reset(cancel)
 	e.mu.Unlock()
 
+	var restoredTools, missingTools []string
+	if manifest != nil {
+		restoredTools, missingTools = e.restoreResumeManifest(manifest)
+	}
+	manifestRestored := manifest != nil
 	_, _ = e.config.Recorder.AppendEvent(ctx, EventEnvelope{
 		RunID:     runID,
 		Type:      "resumed",
@@ -3305,6 +3411,9 @@ func (e *QueryEngine) Continue(ctx context.Context) (<-chan any, error) {
 			"unclosed_intents":    len(unclosed),
 			"checkpoint_fallback": fellBack,
 			"warnings":            warnings,
+			"manifest_restored":   manifestRestored,
+			"restored_tools":      restoredTools,
+			"missing_tools":       missingTools,
 		})),
 	})
 
@@ -3327,6 +3436,9 @@ func (e *QueryEngine) Continue(ctx context.Context) (<-chan any, error) {
 			"checkpoint_seq":      strconv.FormatInt(cpSeq, 10),
 			"unclosed_intents":    strconv.Itoa(len(unclosed)),
 			"checkpoint_fallback": strconv.FormatBool(fellBack),
+			"manifest_restored":   strconv.FormatBool(manifestRestored),
+			"restored_tools":      strings.Join(restoredTools, ","),
+			"missing_tools":       strings.Join(missingTools, ","),
 		})
 		e.executeQueryLoop(runCtx, output)
 	}()

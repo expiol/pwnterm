@@ -402,7 +402,7 @@ func TestFleetToolsNodeAndViaRoutingAndProvenance(t *testing.T) {
 	listOut := fmt.Sprint(llRes.Output)
 	for _, want := range []string{
 		"Host: oob.test", "X-Callback: yes", "secret-callback-body",
-		`payload (`, `<untrusted_target_data source="listener:rt_oob:lis_oob1"`,
+		`payload (`, `<untrusted_target_data nonce="`, `source="listener:rt_oob:lis_oob1"`,
 	} {
 		if !strings.Contains(listOut, want) {
 			t.Fatalf("listener_list remote output missing payload detail %q: %v", want, listOut)

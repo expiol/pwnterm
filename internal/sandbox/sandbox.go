@@ -91,6 +91,10 @@ type Spec struct {
 	ReadWritePaths []string
 	Network        bool
 	NetworkPorts   []int
+	// AllowSubprocesses permits a shell/tool to fork and exec helpers. Plugin
+	// launches keep this false; the Bash sandbox enables it so a command can
+	// run normal CLI tools while filesystem and network policy still apply.
+	AllowSubprocesses bool
 }
 
 // resolvedSpec is the canonicalized form of a Spec. raw* slices keep the

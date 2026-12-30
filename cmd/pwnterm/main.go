@@ -18,33 +18,35 @@ import (
 var (
 	version = constants.Version
 
-	debugFlag          bool
-	verboseFlag        bool
-	printModeFlag      bool
-	jsonFlag           bool
-	profileFlag        string
-	providerFlag       string
-	baseURLFlag        string
-	apiKeyFlag         string
-	modelFlag          string
-	promptFlag         string
-	workflowFlag       string
-	permissionFlag     string
-	maxTurnsFlag       int
-	contextWindowFlag  tokenCountValue
-	contextReserveFlag tokenCountValue
-	keepRecentFlag     tokenCountValue
-	taskFlag           string
-	cwdFlag            string
-	autoYesFlag        bool
-	replFlag           bool
-	proxyFlag          string
-	proxyLLMFlag       bool
-	resumeFlag         string
-	roeFlag            string
-	promptProfileFlag  string
-	readOnlyFlag       bool
-	disallowToolsFlag  []string
+	debugFlag             bool
+	verboseFlag           bool
+	printModeFlag         bool
+	jsonFlag              bool
+	profileFlag           string
+	providerFlag          string
+	baseURLFlag           string
+	apiKeyFlag            string
+	modelFlag             string
+	promptFlag            string
+	workflowFlag          string
+	permissionFlag        string
+	maxTurnsFlag          int
+	contextWindowFlag     tokenCountValue
+	contextReserveFlag    tokenCountValue
+	keepRecentFlag        tokenCountValue
+	taskFlag              string
+	cwdFlag               string
+	autoYesFlag           bool
+	replFlag              bool
+	proxyFlag             string
+	proxyLLMFlag          bool
+	resumeFlag            string
+	roeFlag               string
+	promptProfileFlag     string
+	readOnlyFlag          bool
+	disallowToolsFlag     []string
+	sessionContinuousFlag bool
+	bashSandboxFlag       string
 )
 
 func main() {
@@ -100,6 +102,8 @@ func init() {
 	pf.StringVar(&resumeFlag, "resume", "", "resume an interrupted durable run by ID or 'last'")
 	pf.StringVar(&roeFlag, "roe", "", "path to operator-ratified Rules of Engagement (JSON or YAML)")
 	pf.BoolVar(&readOnlyFlag, "readonly", false, "restrict session strictly to read-only inspection tools; blocks shell, file writes, and active network mutations even with --yes")
+	pf.BoolVar(&sessionContinuousFlag, "session-continuous", false, "keep conversation context across task switches (default: task-isolated)")
+	pf.StringVar(&bashSandboxFlag, "bash-sandbox", "", "core Bash OS sandbox mode: off | auto | required (default: auto / PWNTERM_BASH_SANDBOX)")
 	pf.StringSliceVar(&disallowToolsFlag, "disallow-tools", nil, "comma-separated tool names to remove and block")
 	pf.BoolVarP(&verboseFlag, "verbose", "v", false, "show tool activity and verbose diagnostics")
 	pf.BoolVarP(&debugFlag, "debug", "d", false, "enable debug diagnostics")
@@ -195,6 +199,8 @@ func buildConfig() *cli.Config {
 		PromptProfile:        promptProfileFlag,
 		ReadOnly:             readOnlyFlag,
 		DisallowedTools:      tools.NormalizeDisallowedTools(disallowToolsFlag),
+		SessionContinuous:    sessionContinuousFlag,
+		BashSandbox:          bashSandboxFlag,
 	}
 }
 
