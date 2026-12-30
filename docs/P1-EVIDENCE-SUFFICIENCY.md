@@ -133,5 +133,5 @@ tool.
 ## Deployment
 
 The self-hosted evaluation server was moved to the P1 dev build `3.10.0-p1`
-(`sha256 87a83a1a42454e55c66cd2cc10d028799935a94047b766cabf3e538b7539f74d`);
+(`sha256 cdd3a8dc5397688f9bcda762495a91b1bc0a1066b5713c2a616dbe590feb2c72`);
 the official release remains `v3.10.0`.
