@@ -170,5 +170,5 @@ truth and remain 0 until findings are adjudicated.
 ## Deployment
 
 The self-hosted evaluation server was moved to the P1 dev build `3.10.0-p1`
-(`sha256 6f30826cf97ff147edd96f9e9089905f4196cf9ca4c7ca5f75194564d9aafd09`);
+(`sha256 96a439ee22c31936c7170020a66ced5eda6c40c2d1dc69427399c05fcecede03`);
 the official release remains `v3.10.0`.
