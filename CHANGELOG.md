@@ -6,6 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.10.0] - 2026-12-30
+
+### Added
+
+- **WAF-aware offensive workflow**:
+  - `request_mutator` now includes a built-in `waf_bypass` recipe with `url_encode`, `double_url_encode`, `path_normalize`, `json_unicode` and `case_toggle` transforms over `path`/`query`/`body`/`all`.
+  - Bughunt playbooks and the `pwnterm-tradecraft` WAF reference treat WAFs as filters rather than stop signals: managed-challenge fingerprints (Aliyun/Tengine), JS-challenge solving in a real browser, TLS/JS fingerprint replay, `Accept: text/html` 200 error-page caution, 500 auth-handler differentials, and FineBI/FineReport product notes.
+- **Trace v2 and evidence workflow**:
+  - Trace v2 adds prompt/cache/retry/fallback/error metadata and sanitized errors.
+  - `traffic_search` accepts bare hostnames with ports and an optional HTTP `status` filter.
+  - Candidate findings without trusted evidence receive relevance-ranked traffic hints pointing at `record_evidence traffic_id=...`; model-authored evidence alone no longer suppresses the hint.
+  - `report_finding` accepts numeric-string CVSS and confidence values.
+- **Browser automation**:
+  - `browser evaluate` awaits promises by default, so async `fetch(...)` returns its resolved value.
+  - `browser` `open`/`navigate`/`new_tab` honor `timeout_ms` (default 45s, max 180s).
+- **Recovery and operations**:
+  - `pwnterm runs --status` filters durable runs by lifecycle status and rejects unknown values.
+  - Account-home resolution is centralized in `storage.UserHomeDir()`; when `HOME` is unset, storage, audit guards, permission checks, path expansion, tmux sockets, SSH binary cache, CLI sensitive-resource detection, plugin/Sliver paths, proxy profiles, remote-hub SSH keys and AWS/Vertex credentials fall back to the OS account home.
+  - Added reboot and interrupted-run recovery guidance, including verified `pwnterm resume` from a durable checkpoint.
+- **Evaluation and runtime**:
+  - Sub-agent max turns default to unlimited; the scheduler default parallel worker pool is raised to 4.
+  - The eval runner adds a loopback `waf` live scenario (baseline 200 → `/admin` 403 → `/%61dmin` 200 → flag) and a five-scenario free-gateway live run.
+  - The trace analyzer reports aggregate cache-read ratio, latency min/median/max and cost; eval trace summaries record tool-schema changes.
+- **CLI automation**:
+  - `finding list`, `task list`, `asset list`, `task show`, `stats` and `target list` honor `--json`; empty arrays serialize as `[]`.
+  - `finding list --status/--severity` and `runs --status` validate values; finding severity is case-insensitive.
+
+### Fixed
+
+- RoE command-target extraction is quote-aware, restricted to network tools, and ignores header URLs, loop filenames, user-agent versions and shell-variable suffixes, avoiding false out-of-scope kills.
+- `browser evaluate` no longer returns an empty object for async fetch, and slow/blackholed navigation respects caller timeouts.
+- HOME-unset path and credential helpers no longer resolve to relative or empty locations.
+- Global `--json` is no longer silently ignored by workspace list/show/stats commands.
+
 ## [3.9.2] - 2026-12-29
 
 ### Added & Improved
