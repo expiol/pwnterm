@@ -71,7 +71,7 @@ Original PwnTerm playbook, MIT-licensed, v1.0.0. Use only inside an authorized e
 - CVSS 3.1: read-only cross-user data, e.g. `AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N` (6.5); write/destructive impact raises I/A. Score the actual impact, not the label.
 
 ## Reporting
-- `report_finding`: title (`BOLA: <role> can read/modify <object> owned by <other role/tenant> via <endpoint>`), severity, target/url, category, confidence, description (root cause + boundary), impact, reproduction (numbered steps with `trf_...` IDs and role aliases), request/response minimal redacted snippets, remediation (server-side owner/tenant check on every object fetch, deny by default, 404 on mismatch, regression test), cvss, evidence_ids.
+- `report_finding`: title (`BOLA: <role> can read/modify <object> owned by <other role/tenant> via <endpoint>`), severity, target/url, category, confidence, description (root cause + boundary), impact, reproduction (numbered steps with `trf_...` IDs and role aliases), request/response minimal redacted snippets, remediation (server-side owner/tenant check on every object fetch, deny by default, 404 on mismatch, regression test), cvss, evidence_ids, plus `claim_type="authz"`, a verbatim `quote` from the bound object response, and `control_request` / `control_evidence_ids` for the baseline/other-role control. High/critical authz findings without bound control evidence remain candidates.
 - State verified vs candidate explicitly, list untested variants/limitations, and never paste raw secrets or PII.
 
 ## Hard rules

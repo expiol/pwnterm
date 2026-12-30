@@ -1569,7 +1569,14 @@ func (s *Store) CreateFinding(ctx context.Context, finding Finding) (Finding, er
 		ms(now), ms(now)); err != nil {
 		return Finding{}, err
 	}
-	_ = s.saveFindingNotes(ctx, finding.TaskID, finding.ID, finding.Counterevidence, finding.Assumptions)
+	_ = s.saveFindingNotes(ctx, finding.TaskID, finding.ID, findingSupplementalNote{
+		Counterevidence:    finding.Counterevidence,
+		Assumptions:        finding.Assumptions,
+		ClaimType:          finding.ClaimType,
+		Quote:              finding.Quote,
+		ControlRequest:     finding.ControlRequest,
+		ControlEvidenceIDs: finding.ControlEvidenceIDs,
+	})
 	_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
 		TaskID:       finding.TaskID,
 		Kind:         "finding_created",
@@ -1616,6 +1623,18 @@ func (s *Store) UpdateFinding(ctx context.Context, finding Finding) (Finding, er
 	if finding.ViaRuntimeID == "" {
 		finding.ViaRuntimeID = current.ViaRuntimeID
 	}
+	if strings.TrimSpace(finding.ClaimType) == "" {
+		finding.ClaimType = current.ClaimType
+	}
+	if strings.TrimSpace(finding.Quote) == "" {
+		finding.Quote = current.Quote
+	}
+	if strings.TrimSpace(finding.ControlRequest) == "" {
+		finding.ControlRequest = current.ControlRequest
+	}
+	if finding.ControlEvidenceIDs == nil {
+		finding.ControlEvidenceIDs = append([]string(nil), current.ControlEvidenceIDs...)
+	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE findings SET
 		asset_id = ?, title = ?, severity = ?, confidence = ?, status = ?, category = ?, target = ?,
 		url = ?, description = ?, impact = ?, reproduction = ?, remediation = ?, request = ?,
@@ -1629,7 +1648,14 @@ func (s *Store) UpdateFinding(ctx context.Context, finding Finding) (Finding, er
 		ms(finding.UpdatedAt), finding.ID); err != nil {
 		return Finding{}, err
 	}
-	_ = s.saveFindingNotes(ctx, current.TaskID, finding.ID, finding.Counterevidence, finding.Assumptions)
+	_ = s.saveFindingNotes(ctx, current.TaskID, finding.ID, findingSupplementalNote{
+		Counterevidence:    finding.Counterevidence,
+		Assumptions:        finding.Assumptions,
+		ClaimType:          finding.ClaimType,
+		Quote:              finding.Quote,
+		ControlRequest:     finding.ControlRequest,
+		ControlEvidenceIDs: finding.ControlEvidenceIDs,
+	})
 	updated, err := s.GetFinding(ctx, finding.ID)
 	if err == nil {
 		_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
@@ -1716,21 +1742,28 @@ func (s *Store) ListFindings(ctx context.Context, filter FindingFilter) ([]Findi
 }
 
 type findingSupplementalNote struct {
-	Counterevidence string `json:"counterevidence,omitempty"`
-	Assumptions     string `json:"assumptions,omitempty"`
+	Counterevidence    string   `json:"counterevidence,omitempty"`
+	Assumptions        string   `json:"assumptions,omitempty"`
+	ClaimType          string   `json:"claimType,omitempty"`
+	Quote              string   `json:"quote,omitempty"`
+	ControlRequest     string   `json:"controlRequest,omitempty"`
+	ControlEvidenceIDs []string `json:"controlEvidenceIds,omitempty"`
 }
 
-func (s *Store) saveFindingNotes(ctx context.Context, taskID, findingID, counterevidence, assumptions string) error {
+func (s *Store) saveFindingNotes(ctx context.Context, taskID, findingID string, note findingSupplementalNote) error {
 	taskID = strings.TrimSpace(taskID)
 	findingID = strings.TrimSpace(findingID)
 	if taskID == "" || findingID == "" {
 		return nil
 	}
-	counterevidence = strings.TrimSpace(counterevidence)
-	assumptions = strings.TrimSpace(assumptions)
+	note.Counterevidence = strings.TrimSpace(note.Counterevidence)
+	note.Assumptions = strings.TrimSpace(note.Assumptions)
+	note.ClaimType = strings.TrimSpace(note.ClaimType)
+	note.Quote = strings.TrimSpace(note.Quote)
+	note.ControlRequest = strings.TrimSpace(note.ControlRequest)
 	var engDir string
 	var err error
-	if counterevidence == "" && assumptions == "" {
+	if note.Counterevidence == "" && note.Assumptions == "" && note.ClaimType == "" && note.Quote == "" && note.ControlRequest == "" && len(note.ControlEvidenceIDs) == 0 {
 		engDir, err = s.EngagementDir(ctx, taskID)
 		if err != nil || engDir == "" {
 			return nil
@@ -1758,10 +1791,7 @@ func (s *Store) saveFindingNotes(ctx context.Context, taskID, findingID, counter
 		if current == nil {
 			current = map[string]findingSupplementalNote{}
 		}
-		current[findingID] = findingSupplementalNote{
-			Counterevidence: counterevidence,
-			Assumptions:     assumptions,
-		}
+		current[findingID] = note
 		return current, nil
 	})
 }
@@ -1787,6 +1817,10 @@ func (s *Store) enrichFindingNotes(ctx context.Context, findings []Finding) {
 		if note, ok := notes[findings[i].ID]; ok {
 			findings[i].Counterevidence = note.Counterevidence
 			findings[i].Assumptions = note.Assumptions
+			findings[i].ClaimType = note.ClaimType
+			findings[i].Quote = note.Quote
+			findings[i].ControlRequest = note.ControlRequest
+			findings[i].ControlEvidenceIDs = append([]string(nil), note.ControlEvidenceIDs...)
 		}
 	}
 }
@@ -1803,7 +1837,7 @@ func (s *Store) DeleteFinding(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	if taskID != "" {
-		_ = s.saveFindingNotes(ctx, taskID, id, "", "")
+		_ = s.saveFindingNotes(ctx, taskID, id, findingSupplementalNote{})
 	}
 	return nil
 }
@@ -2556,6 +2590,12 @@ func (s *Store) AddReport(ctx context.Context, report Report) (Report, error) {
 	if report.CreatedAt.IsZero() {
 		report.CreatedAt = time.Now()
 	}
+	if report.TaskID != "" {
+		if version, verr := s.TaskEvidenceVersion(ctx, report.TaskID); verr == nil {
+			report.EvidenceVersion = version
+		}
+	}
+	report.Stale = false
 	reportsDir, err := s.reportsDirForTask(ctx, report.TaskID, true)
 	if err != nil {
 		return Report{}, err
@@ -2603,6 +2643,7 @@ func (s *Store) ListReports(ctx context.Context, taskID string, limit int) ([]Re
 	}
 
 	var items []Report
+	versions := map[string]string{}
 	for _, dir := range reportDirs {
 		var entries []Report
 		ok, err := s.readJSONFile(filepath.Join(dir, "index.json"), &entries)
@@ -2614,6 +2655,14 @@ func (s *Store) ListReports(ctx context.Context, taskID string, limit int) ([]Re
 		}
 		for _, r := range entries {
 			r.Content = ""
+			if r.TaskID != "" {
+				current, ok := versions[r.TaskID]
+				if !ok {
+					current, _ = s.TaskEvidenceVersion(ctx, r.TaskID)
+					versions[r.TaskID] = current
+				}
+				r.Stale = r.EvidenceVersion != "" && current != "" && r.EvidenceVersion != current
+			}
 			items = append(items, r)
 		}
 	}
@@ -2630,7 +2679,7 @@ func (s *Store) ListReports(ctx context.Context, taskID string, limit int) ([]Re
 }
 
 // GetReport loads a full report.
-func (s *Store) GetReport(_ context.Context, id string) (Report, error) {
+func (s *Store) GetReport(ctx context.Context, id string) (Report, error) {
 	id = strings.TrimSpace(id)
 	if id == "" || !safeEngagementSlugRE.MatchString(id) {
 		return Report{}, ErrNotFound
@@ -2655,7 +2704,17 @@ func (s *Store) GetReport(_ context.Context, id string) (Report, error) {
 			for _, ext := range []string{reportFormatExt(r.Format), "md", "html", "csv"} {
 				if raw, ferr := os.ReadFile(filepath.Join(dir, r.ID+"."+ext)); ferr == nil {
 					r.Content = string(raw)
+					if r.TaskID != "" {
+						if current, verr := s.TaskEvidenceVersion(ctx, r.TaskID); verr == nil {
+							r.Stale = r.EvidenceVersion != "" && current != "" && r.EvidenceVersion != current
+						}
+					}
 					return r, nil
+				}
+			}
+			if r.TaskID != "" {
+				if current, verr := s.TaskEvidenceVersion(ctx, r.TaskID); verr == nil {
+					r.Stale = r.EvidenceVersion != "" && current != "" && r.EvidenceVersion != current
 				}
 			}
 			return r, nil

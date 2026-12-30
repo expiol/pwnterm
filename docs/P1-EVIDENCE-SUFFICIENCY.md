@@ -1,0 +1,77 @@
+# P1 Evidence Sufficiency
+
+This slice turns finding evidence from "has trusted evidence" into "has
+sufficient evidence for the claim". It is additive to the trusted verification
+authority: model text still never promotes a finding.
+
+## Finding fields
+
+`report_finding` now accepts:
+
+- `claim_type`: `authz`, `authn`, `injection`, `file_read`, `rce`, `ssrf`,
+  `info_disclosure`, `misconfig`, `other` (BOLA/IDOR/BFLA map to `authz`).
+- `quote`: a verbatim excerpt from bound supporting evidence. If supplied it
+  must appear in the decoded traffic/artifact/evidence backing record; a
+  mismatch is rejected before the finding is created.
+- `control_request`: description of the baseline/negative/other-role request.
+- `control_evidence_ids`: task-owned `trf_`/`evd_`/`art_` refs for the control
+  request. Control evidence is stored separately and is never treated as
+  supporting evidence.
+
+These fields are stored in the existing per-finding supplemental note
+(`finding_notes.json`), so no database migration is required. They are
+enriched on read and appear in finding JSON.
+
+## Verification rules
+
+- A supplied `quote` must match at least one bound supporting evidence record;
+  otherwise the finding stays candidate with a quote gap.
+- A high/critical `authz`/`authn` finding requires both a verbatim quote and
+  bound control evidence with `trust=target`. Without them it stays candidate.
+- Any `authz`/`authn` claim without a control request or control evidence stays
+  candidate.
+- High/critical findings with a claim type are not verified when a trusted
+  contradictory evidence row exists (operator override is not yet exposed).
+- Legacy findings without a `claim_type` keep the historical per-evidence
+  semantics, preserving compatibility with existing workspaces/tests.
+- Derived `proofLevel` is one of `none`, `single_evidence`, `quote_bound`,
+  `control_bound`, `quote_and_control`; `quoteVerified` and `controlVerified`
+  are exposed on `FindingVerification`.
+
+## Report version and stale
+
+`Report` now stores `evidenceVersion`, a deterministic fingerprint of the
+task's findings, evidence rows, verification rows and evidence links. Reads
+recompute the current fingerprint and set `stale=true` when it differs. A
+retest, new finding, evidence verification/contradiction or evidence link
+change therefore marks older reports stale until regenerated.
+
+## Example
+
+```json
+{
+  "title": "BOLA: other role can read object",
+  "severity": "high",
+  "target": "api.example.test",
+  "claim_type": "authz",
+  "quote": "\"owner\":\"bob\"",
+  "control_request": "same endpoint with unauthenticated request",
+  "control_evidence_ids": ["trf_control"],
+  "evidence_ids": ["trf_proof"]
+}
+```
+
+## Tests
+
+- `internal/platform/evidence_sufficiency_test.go`: quote/control/proof-level
+  gates, high/critical contradiction veto, legacy compatibility.
+- `internal/tools/report_finding_sufficiency_test.go`: tool-level quote
+  rejection, control evidence binding and candidate behavior.
+- `internal/platform/report_version_test.go`: evidence version and stale
+  detection after finding changes.
+
+## Remaining P1 work
+
+- Independent verifier/retester role and claim-blind clean-room replay.
+- ESR/UBQ and cost-to-verified evaluation metrics/adjudication.
+- Operator override path for trusted contradiction on high/critical findings.

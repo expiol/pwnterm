@@ -88,7 +88,7 @@ func NewPlatformToolsForFleet(service *platform.Service, sessionID, boundTaskID 
 	}
 	return []types.Tool{
 		&reportFindingTool{BaseTool: newPlatformBase(toolReportFinding,
-			"Record a finding in the engagement workspace as an unverified candidate by default. Inline request/response/reproduction are untrusted narrative fields and never become evidence. Only real evidence referenced via evidence_ids/artifact_ids (evd_/trf_/art_) can support the finding; real evidence alone still yields a candidate, and only evidence verified by a deterministic_rule oracle or operator promotes it to verified. Returns the finding id and verification state.", reportFindingSchema()), set: set},
+			"Record a finding in the engagement workspace as an unverified candidate by default. Inline request/response/reproduction are untrusted narrative fields and never become evidence. Only real evidence referenced via evidence_ids/artifact_ids (evd_/trf_/art_) can support the finding; real evidence alone still yields a candidate, and only evidence verified by a deterministic_rule oracle or operator promotes it to verified. claim_type/quote/control_request/control_evidence_ids drive evidence sufficiency: a provided quote must appear verbatim in bound evidence, and high/critical authz/authn claims require a quote plus bound control evidence. Returns the finding id and verification/proof level.", reportFindingSchema()), set: set},
 		&insertAssetsTool{BaseTool: newPlatformBase(toolInsertAssets,
 			"Insert or refresh assets (domains, IPs, URLs, services) discovered during the assessment. Deduplicated by (task,type,value).", insertAssetsSchema()), set: set},
 		&listFindingsTool{BaseTool: newReadOnlyPlatformBase(toolListFindings,
@@ -155,6 +155,24 @@ func reportFindingSchema() map[string]any {
 			"cvss_vector":     map[string]any{"type": "string", "description": "optional 8-metric CVSS v3.1 Base vector (e.g. CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N); deterministically computes cvss score and aligns severity"},
 			"counterevidence": map[string]any{"type": "string", "description": "optional negative controls or benign explanations tested and ruled out"},
 			"assumptions":     map[string]any{"type": "string", "description": "optional environmental or authorization assumptions this claim depends on"},
+			"claim_type": map[string]any{
+				"type":        "string",
+				"enum":        []string{"authz", "authn", "injection", "file_read", "rce", "ssrf", "info_disclosure", "misconfig", "other"},
+				"description": "Claim class for evidence sufficiency. authz/authn high/critical findings require a verbatim quote and bound control evidence (e.g. baseline/other-role request); BOLA/IDOR/BFLA map to authz.",
+			},
+			"quote": map[string]any{
+				"type":        "string",
+				"description": "Optional verbatim excerpt from the bound evidence that proves the claim. When provided it must appear in a bound traffic/artifact/evidence body (decoded); a mismatch is rejected.",
+			},
+			"control_request": map[string]any{
+				"type":        "string",
+				"description": "Optional description of the control/baseline request (for example unauthenticated/other-role request or negative control). Required for authz/authn claims when no control_evidence_ids are bound.",
+			},
+			"control_evidence_ids": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "Optional task-owned evidence/traffic/artifact IDs for the control request. For high/critical authz/authn claims at least one real TrustTarget control evidence is required for verification; control evidence is not treated as supporting evidence.",
+			},
 			"evidence_ids": map[string]any{
 				"type":        "array",
 				"items":       map[string]any{"type": "string"},
@@ -285,28 +303,32 @@ func (f *flexFloat64) UnmarshalJSON(raw []byte) error {
 
 func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, canUseTool types.CanUseToolFunc, parentMessage *types.Message, onProgress func(progress any)) (*types.ToolResult, error) {
 	var input struct {
-		TaskID          string          `json:"task_id"`
-		Title           string          `json:"title"`
-		Severity        string          `json:"severity"`
-		Target          string          `json:"target"`
-		URL             string          `json:"url"`
-		Category        string          `json:"category"`
-		Confidence      flexFloat64     `json:"confidence"`
-		Description     string          `json:"description"`
-		Impact          string          `json:"impact"`
-		Reproduction    string          `json:"reproduction"`
-		Remediation     string          `json:"remediation"`
-		Request         string          `json:"request"`
-		Response        string          `json:"response"`
-		CVE             string          `json:"cve"`
-		CVSS            flexFloat64     `json:"cvss"`
-		CVSSVector      string          `json:"cvss_vector"`
-		Counterevidence json.RawMessage `json:"counterevidence"`
-		Assumptions     json.RawMessage `json:"assumptions"`
-		EvidenceIDs     []string        `json:"evidence_ids"`
-		ArtifactIDs     []string        `json:"artifact_ids"`
-		Node            string          `json:"node,omitempty"`
-		Via             string          `json:"via,omitempty"`
+		TaskID             string          `json:"task_id"`
+		Title              string          `json:"title"`
+		Severity           string          `json:"severity"`
+		Target             string          `json:"target"`
+		URL                string          `json:"url"`
+		Category           string          `json:"category"`
+		Confidence         flexFloat64     `json:"confidence"`
+		Description        string          `json:"description"`
+		Impact             string          `json:"impact"`
+		Reproduction       string          `json:"reproduction"`
+		Remediation        string          `json:"remediation"`
+		Request            string          `json:"request"`
+		Response           string          `json:"response"`
+		CVE                string          `json:"cve"`
+		CVSS               flexFloat64     `json:"cvss"`
+		CVSSVector         string          `json:"cvss_vector"`
+		Counterevidence    json.RawMessage `json:"counterevidence"`
+		Assumptions        json.RawMessage `json:"assumptions"`
+		ClaimType          string          `json:"claim_type"`
+		Quote              string          `json:"quote"`
+		ControlRequest     string          `json:"control_request"`
+		ControlEvidenceIDs []string        `json:"control_evidence_ids"`
+		EvidenceIDs        []string        `json:"evidence_ids"`
+		ArtifactIDs        []string        `json:"artifact_ids"`
+		Node               string          `json:"node,omitempty"`
+		Via                string          `json:"via,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -331,6 +353,10 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 	assumptionsText, aerr2 := decodeFlexibleNotesField(input.Assumptions)
 	if aerr2 != nil {
 		return nil, fmt.Errorf("invalid assumptions: %w", aerr2)
+	}
+	claimType, claimOK := platform.NormalizeClaimType(input.ClaimType)
+	if !claimOK {
+		return nil, fmt.Errorf("invalid claim_type %q", input.ClaimType)
 	}
 	taskID, err := t.set.resolveTask(input.TaskID)
 	if err != nil {
@@ -393,6 +419,58 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 			target = strings.TrimSpace(input.URL)
 		}
 	}
+	var controlEvidenceIDs, skippedControl []string
+	var controlArtCandidates []string
+	for _, rawID := range uniqueStrings(nil, input.ControlEvidenceIDs...) {
+		switch {
+		case strings.HasPrefix(rawID, "art_"):
+			controlArtCandidates = append(controlArtCandidates, rawID)
+		case strings.HasPrefix(rawID, "trf_"):
+			if tr, terr := graph.GetTraffic(ctx, rawID); terr == nil && tr.TaskID == taskID {
+				ev := platform.BuildTrafficEvidence(tr, platform.EvidenceCategoryControlVerified, "", "Control request for: "+input.Title, "")
+				if ev.RuntimeID == "" {
+					ev.RuntimeID, ev.ViaRuntimeID = rtNode, rtVia
+				}
+				if id, ok := dedupeEvidenceID(ctx, graph, taskID, ev); ok {
+					controlEvidenceIDs = uniqueStrings(controlEvidenceIDs, id)
+					continue
+				}
+				if added, eerr := graph.AddEvidence(ctx, ev); eerr == nil {
+					controlEvidenceIDs = uniqueStrings(controlEvidenceIDs, added.ID)
+					continue
+				}
+			}
+			skippedControl = append(skippedControl, rawID)
+		default:
+			if knownEvidence[rawID] {
+				controlEvidenceIDs = uniqueStrings(controlEvidenceIDs, rawID)
+			} else {
+				skippedControl = append(skippedControl, rawID)
+			}
+		}
+	}
+	if len(controlArtCandidates) > 0 {
+		controlArtEvidenceIDs, aerr := ensureEvidenceForArtifacts(ctx, graph, taskID, uniqueStrings(nil, controlArtCandidates...), "Control for: "+input.Title, target)
+		if aerr != nil {
+			return nil, aerr
+		}
+		controlEvidenceIDs = uniqueStrings(controlEvidenceIDs, controlArtEvidenceIDs...)
+	}
+	if len(skippedControl) > 0 {
+		skippedRefs = append(skippedRefs, skippedControl...)
+	}
+	if quote := strings.TrimSpace(input.Quote); quote != "" {
+		matched := false
+		for _, id := range resolvedEvidenceIDs {
+			if _, _, _, qerr := graph.VerifyFactProvenance(ctx, taskID, id, quote); qerr == nil {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return nil, fmt.Errorf("quote not found verbatim in bound supporting evidence; bind the real traffic/artifact or correct the quote")
+		}
+	}
 	finding, err := graph.CreateFinding(ctx, platform.Finding{
 		TaskID: taskID, Title: input.Title, Severity: input.Severity, Target: target,
 		URL: input.URL, Category: input.Category, Confidence: float64(input.Confidence),
@@ -400,6 +478,8 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		Remediation: input.Remediation, Request: input.Request, Response: input.Response,
 		CVE: input.CVE, CVSS: float64(input.CVSS), Source: "agent", Tool: target,
 		Counterevidence: counterText, Assumptions: assumptionsText,
+		ClaimType: claimType, Quote: strings.TrimSpace(input.Quote),
+		ControlRequest: strings.TrimSpace(input.ControlRequest), ControlEvidenceIDs: controlEvidenceIDs,
 		RuntimeID: rtNode, ViaRuntimeID: rtVia,
 		// P0-0: a new finding starts as an unverified candidate. Inline
 		// model-authored text never mints server-trusted evidence; the status is
@@ -464,14 +544,15 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		TaskID: taskID, Kind: platform.ActivityFinding, Title: activityTitle,
 		Detail: finding.Target, Payload: map[string]any{
 			"findingId": finding.ID, "severity": finding.Severity, "verification": truth.Level,
+			"proof_level": truth.ProofLevel, "quote_verified": truth.QuoteVerified, "control_verified": truth.ControlVerified,
 		},
 	})
 	t.set.service.NotifyFinding(ctx, finding)
 	var output string
 	if truth.Verified {
-		output = fmt.Sprintf("Verified finding recorded: %s (%s, id=%s, status=%s, verification=verified, evidence=%s, verifiedBy=%s)",
+		output = fmt.Sprintf("Verified finding recorded: %s (%s, id=%s, status=%s, verification=verified, proofLevel=%s, evidence=%s, verifiedBy=%s)",
 			finding.Title, finding.Severity, finding.ID, finding.Status,
-			strings.Join(truth.VerifiedEvidenceIDs, ","), strings.Join(truth.VerifiedBy, ","))
+			truth.ProofLevel, strings.Join(truth.VerifiedEvidenceIDs, ","), strings.Join(truth.VerifiedBy, ","))
 	} else {
 		output = fmt.Sprintf("Candidate finding recorded (UNVERIFIED — not a confirmed finding): %s (%s, id=%s, status=%s, verification=candidate). Reason: %s.",
 			finding.Title, finding.Severity, finding.ID, finding.Status, truth.Reason)
@@ -669,11 +750,13 @@ func (t *listFindingsTool) Call(ctx context.Context, args json.RawMessage, toolC
 	for _, f := range findings {
 		verification := platform.VerificationCandidate
 		reason := ""
+		proofLevel := platform.ProofLevelNone
 		if truth, terr := t.set.service.Store().EvaluateFindingVerification(ctx, f); terr == nil {
 			verification = truth.Level
 			reason = truth.Reason
+			proofLevel = truth.ProofLevel
 		}
-		fmt.Fprintf(&b, "- [%s] %s | %s | verification=%s | %s | id=%s\n", f.Severity, f.Title, f.Status, verification, f.Target, f.ID)
+		fmt.Fprintf(&b, "- [%s] %s | %s | verification=%s | proof=%s | %s | id=%s\n", f.Severity, f.Title, f.Status, verification, proofLevel, f.Target, f.ID)
 		if verification != platform.VerificationVerified && strings.TrimSpace(reason) != "" {
 			fmt.Fprintf(&b, "  gap: %s\n", reason)
 		}

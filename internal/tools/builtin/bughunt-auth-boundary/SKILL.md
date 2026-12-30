@@ -71,7 +71,7 @@ Original PwnTerm playbook, MIT-licensed, v1.0.0. Use only inside an authorized e
 - CVSS 3.1: low-privilege user gaining full admin, e.g. `AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H` (8.8); read-only admin data has lower I. Score the actual capability.
 
 ## Reporting
-- `report_finding`: title (`Auth boundary: <low-priv role> can call <admin-only endpoint/action>`), severity, target/url, category, confidence, description (missing/incorrect role check and where), impact, reproduction with `trf_...` IDs and role aliases, minimal redacted request/response, remediation (deny-by-default server-side middleware for admin routes, central role check, tests for role × route, no client-side-only checks, least privilege), cvss, evidence_ids.
+- `report_finding`: title (`Auth boundary: <low-priv role> can call <admin-only endpoint/action>`), severity, target/url, category, confidence, description (missing/incorrect role check and where), impact, reproduction with `trf_...` IDs and role aliases, minimal redacted request/response, remediation (deny-by-default server-side middleware for admin routes, central role check, tests for role × route, no client-side-only checks, least privilege), cvss, evidence_ids, plus `claim_type="authz"`, a verbatim `quote` from the bound response, and `control_request` / `control_evidence_ids` for the low-priv or unauthenticated baseline. High/critical authz findings without bound control evidence remain candidates.
 - State verified vs candidate, list untested admin routes, and never claim full coverage from a partial matrix.
 
 ## Hard rules

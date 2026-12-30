@@ -390,36 +390,42 @@ type Asset struct {
 
 // Finding is a confirmed or candidate vulnerability with reproduction detail.
 type Finding struct {
-	ID              string     `json:"id"`
-	TaskID          string     `json:"taskId"`
-	AssetID         string     `json:"assetId,omitempty"`
-	Title           string     `json:"title"`
-	Severity        string     `json:"severity"`
-	Confidence      float64    `json:"confidence"`
-	Status          string     `json:"status"`
-	Category        string     `json:"category,omitempty"`
-	Target          string     `json:"target,omitempty"`
-	URL             string     `json:"url,omitempty"`
-	Description     string     `json:"description,omitempty"`
-	Impact          string     `json:"impact,omitempty"`
-	Reproduction    string     `json:"reproduction,omitempty"`
-	Remediation     string     `json:"remediation,omitempty"`
-	Counterevidence string     `json:"counterevidence,omitempty"`
-	Assumptions     string     `json:"assumptions,omitempty"`
-	Request         string     `json:"request,omitempty"`
-	Response        string     `json:"response,omitempty"`
-	CVE             string     `json:"cve,omitempty"`
-	CVSS            float64    `json:"cvss,omitempty"`
-	Source          string     `json:"source,omitempty"`
-	Tool            string     `json:"tool,omitempty"`
-	EvidenceIDs     []string   `json:"evidenceIds,omitempty"`
-	MergedInto      string     `json:"mergedInto,omitempty"`
-	RetestCount     int        `json:"retestCount"`
-	LastRetestedAt  *time.Time `json:"lastRetestedAt,omitempty"`
-	RuntimeID       string     `json:"runtimeId,omitempty"`
-	ViaRuntimeID    string     `json:"viaRuntimeId,omitempty"`
-	CreatedAt       time.Time  `json:"createdAt"`
-	UpdatedAt       time.Time  `json:"updatedAt"`
+	ID              string  `json:"id"`
+	TaskID          string  `json:"taskId"`
+	AssetID         string  `json:"assetId,omitempty"`
+	Title           string  `json:"title"`
+	Severity        string  `json:"severity"`
+	Confidence      float64 `json:"confidence"`
+	Status          string  `json:"status"`
+	Category        string  `json:"category,omitempty"`
+	Target          string  `json:"target,omitempty"`
+	URL             string  `json:"url,omitempty"`
+	Description     string  `json:"description,omitempty"`
+	Impact          string  `json:"impact,omitempty"`
+	Reproduction    string  `json:"reproduction,omitempty"`
+	Remediation     string  `json:"remediation,omitempty"`
+	Counterevidence string  `json:"counterevidence,omitempty"`
+	Assumptions     string  `json:"assumptions,omitempty"`
+	// Evidence-sufficiency fields. They are stored in the per-finding
+	// supplemental note so existing databases need no schema migration.
+	ClaimType          string     `json:"claimType,omitempty"`
+	Quote              string     `json:"quote,omitempty"`
+	ControlRequest     string     `json:"controlRequest,omitempty"`
+	ControlEvidenceIDs []string   `json:"controlEvidenceIds,omitempty"`
+	Request            string     `json:"request,omitempty"`
+	Response           string     `json:"response,omitempty"`
+	CVE                string     `json:"cve,omitempty"`
+	CVSS               float64    `json:"cvss,omitempty"`
+	Source             string     `json:"source,omitempty"`
+	Tool               string     `json:"tool,omitempty"`
+	EvidenceIDs        []string   `json:"evidenceIds,omitempty"`
+	MergedInto         string     `json:"mergedInto,omitempty"`
+	RetestCount        int        `json:"retestCount"`
+	LastRetestedAt     *time.Time `json:"lastRetestedAt,omitempty"`
+	RuntimeID          string     `json:"runtimeId,omitempty"`
+	ViaRuntimeID       string     `json:"viaRuntimeId,omitempty"`
+	CreatedAt          time.Time  `json:"createdAt"`
+	UpdatedAt          time.Time  `json:"updatedAt"`
 }
 
 // Capture rule actions for the recording proxy.
@@ -707,13 +713,18 @@ type RaceProbeRunRecord struct {
 
 // Report is a rendered engagement deliverable.
 type Report struct {
-	ID           string    `json:"id"`
-	TaskID       string    `json:"taskId"`
-	Title        string    `json:"title"`
-	Format       string    `json:"format"`
-	Content      string    `json:"content"`
-	FindingCount int       `json:"findingCount"`
-	CreatedAt    time.Time `json:"createdAt"`
+	ID           string `json:"id"`
+	TaskID       string `json:"taskId"`
+	Title        string `json:"title"`
+	Format       string `json:"format"`
+	Content      string `json:"content"`
+	FindingCount int    `json:"findingCount"`
+	// EvidenceVersion is a fingerprint of the task's findings/evidence/verification
+	// state at generation time. Stale is computed at read time by comparing it
+	// with the current task state.
+	EvidenceVersion string    `json:"evidenceVersion,omitempty"`
+	Stale           bool      `json:"stale,omitempty"`
+	CreatedAt       time.Time `json:"createdAt"`
 }
 
 // Activity is one append-only timeline event. Seq is monotonic per database.

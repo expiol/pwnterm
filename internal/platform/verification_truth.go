@@ -126,6 +126,11 @@ type FindingVerification struct {
 	AdvisoryContradictedEvidenceIDs []string `json:"advisoryContradictedEvidenceIds,omitempty"`
 	MissingEvidenceIDs              []string `json:"missingEvidenceIds,omitempty"`
 	VerifiedBy                      []string `json:"verifiedBy,omitempty"`
+	// Evidence-sufficiency read model. These are derived from trusted
+	// verification and bound evidence, never from model narrative.
+	QuoteVerified   bool   `json:"quoteVerified,omitempty"`
+	ControlVerified bool   `json:"controlVerified,omitempty"`
+	ProofLevel      string `json:"proofLevel,omitempty"`
 }
 
 // ReportFindings is the evidence-derived split of a task's non-duplicate
@@ -200,6 +205,7 @@ func (s *Store) ListEvidenceVerifications(ctx context.Context, taskID string) ([
 type evidenceRecord struct {
 	findingID          string
 	verificationStatus string
+	trust              string
 }
 
 // verificationLedger is a snapshot of one task's evidence authority: evidence
@@ -207,6 +213,8 @@ type evidenceRecord struct {
 // evidence from another task, so foreign evidence can never count.
 type verificationLedger struct {
 	taskID                  string
+	store                   *Store
+	ctx                     context.Context
 	evidence                map[string]evidenceRecord
 	linksByFinding          map[string]map[string]bool
 	edgeContradictions      map[string][]string
@@ -218,6 +226,8 @@ func (s *Store) loadVerificationLedger(ctx context.Context, taskID string) (*ver
 	taskID = strings.TrimSpace(taskID)
 	ledger := &verificationLedger{
 		taskID:                  taskID,
+		store:                   s,
+		ctx:                     ctx,
 		evidence:                map[string]evidenceRecord{},
 		linksByFinding:          map[string]map[string]bool{},
 		edgeContradictions:      map[string][]string{},
@@ -227,19 +237,20 @@ func (s *Store) loadVerificationLedger(ctx context.Context, taskID string) (*ver
 	if taskID == "" {
 		return ledger, nil
 	}
-	evRows, err := s.ReadDB().QueryContext(ctx, `SELECT id, finding_id, verification_status FROM evidence WHERE task_id = ?`, taskID)
+	evRows, err := s.ReadDB().QueryContext(ctx, `SELECT id, finding_id, verification_status, trust FROM evidence WHERE task_id = ?`, taskID)
 	if err != nil {
 		return nil, err
 	}
 	for evRows.Next() {
-		var id, findingID, status string
-		if err := evRows.Scan(&id, &findingID, &status); err != nil {
+		var id, findingID, status, trust string
+		if err := evRows.Scan(&id, &findingID, &status, &trust); err != nil {
 			_ = evRows.Close()
 			return nil, err
 		}
 		ledger.evidence[strings.TrimSpace(id)] = evidenceRecord{
 			findingID:          strings.TrimSpace(findingID),
 			verificationStatus: strings.TrimSpace(status),
+			trust:              strings.TrimSpace(trust),
 		}
 	}
 	if err := evRows.Err(); err != nil {
@@ -446,12 +457,69 @@ func (l *verificationLedger) findingTruth(f Finding) FindingVerification {
 	}
 	sort.Strings(truth.VerifiedBy)
 
-	// Per-evidence semantics: any independently trusted-verified supporting
-	// evidence item verifies the finding. A contradiction on another item is
-	// reported but does not veto the verified item.
+	// Evidence sufficiency: quote and control checks are derived from bound
+	// evidence, not from the model's narrative fields.
+	truth.QuoteVerified = false
+	truth.ControlVerified = false
+	truth.ProofLevel = ProofLevelNone
+	if quote := strings.TrimSpace(f.Quote); quote != "" && l.store != nil {
+		for _, id := range truth.SupportingEvidenceIDs {
+			if _, _, _, qerr := l.store.VerifyFactProvenance(l.ctx, f.TaskID, id, quote); qerr == nil {
+				truth.QuoteVerified = true
+				break
+			}
+		}
+	}
+	if IsAuthzClaim(f.ClaimType) {
+		for _, id := range f.ControlEvidenceIDs {
+			if rec, ok := l.evidence[strings.TrimSpace(id)]; ok && rec.trust == TrustTarget {
+				truth.ControlVerified = true
+				break
+			}
+		}
+	}
+
+	// Per-evidence semantics plus sufficiency gates. Legacy findings without a
+	// claim_type keep the historical per-evidence behavior; new findings from
+	// report_finding always carry a claim type.
 	if len(truth.VerifiedEvidenceIDs) > 0 {
+		var gaps []string
+		if strings.TrimSpace(f.ClaimType) != "" && (f.Severity == SeverityHigh || f.Severity == SeverityCritical) && len(truth.ContradictedEvidenceIDs) > 0 {
+			gaps = append(gaps, "high/critical finding has trusted contradictory evidence: "+strings.Join(truth.ContradictedEvidenceIDs, ", "))
+		}
+		if FindingRequiresQuote(f) && strings.TrimSpace(f.Quote) == "" {
+			gaps = append(gaps, "high/critical auth/authz claim requires a verbatim quote from bound evidence")
+		}
+		if strings.TrimSpace(f.Quote) != "" && !truth.QuoteVerified {
+			gaps = append(gaps, "quote not found verbatim in supporting evidence")
+		}
+		if FindingRequiresControlEvidence(f) && !truth.ControlVerified {
+			gaps = append(gaps, "high/critical auth/authz claim requires bound control evidence")
+		} else if IsAuthzClaim(f.ClaimType) && !truth.ControlVerified && strings.TrimSpace(f.ControlRequest) == "" {
+			gaps = append(gaps, "auth/authz claim lacks a control request or bound control evidence")
+		}
+		if len(gaps) > 0 {
+			truth.Verified = false
+			truth.Level = VerificationCandidate
+			truth.ProofLevel = ProofLevelNone
+			if truth.Reason != "" {
+				truth.Reason += "; "
+			}
+			truth.Reason += strings.Join(gaps, "; ")
+			return truth
+		}
 		truth.Verified = true
 		truth.Level = VerificationVerified
+		switch {
+		case truth.QuoteVerified && truth.ControlVerified:
+			truth.ProofLevel = ProofLevelQuoteAndControl
+		case truth.QuoteVerified:
+			truth.ProofLevel = ProofLevelQuoteBound
+		case truth.ControlVerified:
+			truth.ProofLevel = ProofLevelControlBound
+		default:
+			truth.ProofLevel = ProofLevelSingleEvidence
+		}
 		var notes []string
 		if len(truth.ContradictedEvidenceIDs) > 0 {
 			notes = append(notes, "other supporting evidence is contradicted by trusted verification: "+strings.Join(truth.ContradictedEvidenceIDs, ", "))

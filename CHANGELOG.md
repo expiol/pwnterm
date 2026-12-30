@@ -11,6 +11,7 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 ### Added
 
 - **Evidence-Carrying Harness P0 hardening**: fail-closed target-gate and RoE read errors; nonce-tagged target-output fencing across HTTP/raw/browser/session/MCP/C2/Bash; resume manifest for loaded tools, skills, compaction and token calibration; shared explicit ARTEX-style task/intent token, turn and cost budgets with forced stop/wrap-up; task-isolated sessions by default (`--session-continuous` opt-in); and an `off|auto|required` OS sandbox for core Bash (default `auto` when a backend is available). See [docs/P0-HARNESS-HARDENING.md](docs/P0-HARNESS-HARDENING.md).
+- **Evidence sufficiency**: `report_finding` accepts `claim_type`, verbatim `quote`, `control_request` and `control_evidence_ids`; quotes are verified against bound evidence; high/critical authz/authn findings require a quote plus bound control evidence; claim-typed high/critical findings are not verified with trusted contradictory evidence; `proofLevel`/`quoteVerified`/`controlVerified` are exposed; reports store an evidence fingerprint and are marked stale when findings/evidence/verifications change. See [docs/P1-EVIDENCE-SUFFICIENCY.md](docs/P1-EVIDENCE-SUFFICIENCY.md).
 
 ## [3.10.0] - 2026-12-30
 

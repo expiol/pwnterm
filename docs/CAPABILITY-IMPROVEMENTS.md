@@ -9,6 +9,8 @@ The per-target coverage and token/cache metrics are in
 The top-level overnight summary is [OVERNIGHT-SUMMARY.md](OVERNIGHT-SUMMARY.md).
 The first Evidence-Carrying Harness hardening slice is documented in
 [P0-HARNESS-HARDENING.md](P0-HARNESS-HARDENING.md).
+The evidence-sufficiency slice is documented in
+[P1-EVIDENCE-SUFFICIENCY.md](P1-EVIDENCE-SUFFICIENCY.md).
 
 The goal was not to add defensive prompt text. Each change came from an observed
 model/tool interaction: a wrong field name, a missed search, a browser promise that was
