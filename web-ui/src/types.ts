@@ -838,3 +838,45 @@ export interface GraphEvidenceDocument {
   capturedAt?: string;
   createdAt: string;
 }
+
+/* =====================================================================
+   Exploration Projection (pwnterm.exploration-projection/1)
+   Read-only typed lineage derived from a task's goal, intents, facts,
+   findings and hints. See lib/exploration.ts for normalization/layout.
+   ===================================================================== */
+
+export type ExplorationNodeKind = "goal" | "intent" | "fact" | "finding" | "hint" | string;
+
+export type ExplorationRelation = "spawns" | "derived_from" | "yields" | "proves" | string;
+
+export interface ExplorationNode {
+  id: string;
+  kind: ExplorationNodeKind;
+  title: string;
+  status?: string;
+  assetRefs?: string[];
+  evidenceRefs?: string[];
+  payload?: Record<string, unknown>;
+}
+
+export interface ExplorationEdge {
+  src: string;
+  dst: string;
+  relation: ExplorationRelation;
+  payload?: Record<string, unknown>;
+}
+
+export interface ExplorationAnchor {
+  nodeId: string;
+  assetId: string;
+  assetType: string;
+}
+
+export interface ExplorationProjection {
+  schemaVersion: string;
+  taskId: string;
+  issueKey?: string;
+  nodes: ExplorationNode[];
+  edges: ExplorationEdge[];
+  anchors: ExplorationAnchor[];
+}

@@ -19,6 +19,10 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 - `pwnterm finding retest <id>` re-exports a verified finding's latest proof capsule, replays it through the scope/RoE gateway, and records AddRetest plus redacted replay traffic without promoting evidence/verification.
 - `finding audit` now reports token/cost-to-verified metrics from top-level runs, alongside ESR/UBQ and proof-level coverage.
 - All high/critical findings with an explicit `claim_type` now require a verbatim quote (deterministic-oracle verification is exempt); `PWNTERM_SCHEDULER_VERIFIER=1` enables an opt-in independent read-only verifier run with a restricted toolset.
+- Task lifecycle prompt now covers round acceptance, quantitative acceptance, scoped negative results, duplicate suppression, depth over coverage, serial dependency chains and measured report handoff; planner/worker/sub-agent role prompts carry the same management discipline.
+- `GET /api/v1/exploration?task_id=...`, `GET /api/v1/tasks/<ref>/exploration` and `pwnterm task exploration <ref>` expose the read-only exploration projection.
+- The topology page adds an "Exploration graph" lens with layered layout, search, kind filters, relation legend, spotlight, node/edge inspector, evidence packets and asset/finding references; the existing attack topology remains the default.
+- The issue activity tab now shows a compact task pulse (coverage, hypothesis/finding counts, pending approvals and jump links); the issue drawer and attack-tree tab link directly to the task's exploration graph.
 
 ## [3.10.0] - 2026-12-30
 

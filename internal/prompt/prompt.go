@@ -160,6 +160,7 @@ func Build(opts Options) string {
 		identitySection(style),
 		systemSection(),
 		taskDisciplineSection(),
+		LifecycleSection(),
 		toolDisciplineSection(),
 		findingQualitySection(),
 		backgroundWorkSection(),

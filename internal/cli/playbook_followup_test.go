@@ -447,7 +447,7 @@ func TestReconWorkflowDiscoversAndLoadsPlaybook(t *testing.T) {
 
 	// Compact recon footprint: Skill stays deferred and the first prompt
 	// carries no playbook body. These are the existing compact-gate thresholds
-	// (<=15 tools, <30KB schema, <10200 system chars) plus the recon-specific
+	// (<=15 tools, <30KB schema, <11500 system chars) plus the recon-specific
 	// ceiling measured for the compact resident set. v3.5.1 adds the resident
 	// plugin_search tool (capability discovery); its schema raises the
 	// measured recon ceiling from 16000 to under 18500 bytes while staying well
@@ -467,8 +467,10 @@ func TestReconWorkflowDiscoversAndLoadsPlaybook(t *testing.T) {
 	if schemaBytes[0] > 19200 {
 		t.Fatalf("recon initial tool schema bytes = %d, want <=19200 (compact recon ceiling incl. resident plugin_search and explicit budget fields)", schemaBytes[0])
 	}
-	if len(systems[0]) >= 10200 {
-		t.Fatalf("recon initial system chars = %d, want <10200", len(systems[0]))
+	// The task-lifecycle prompt adds ~1.3KB of completion/management rules;
+	// measured recon system chars are ~11.2KB, so the ceiling is 11500.
+	if len(systems[0]) >= 11500 {
+		t.Fatalf("recon initial system chars = %d, want <11500", len(systems[0]))
 	}
 	if strings.Contains(systems[0], "bughunt-") || strings.Contains(systems[0], "# Auto-loaded skill:") {
 		t.Fatalf("recon first prompt unexpectedly carried playbook content (len=%d)", len(systems[0]))

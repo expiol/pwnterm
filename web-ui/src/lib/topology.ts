@@ -56,6 +56,9 @@ export const ZONE_VISUAL_META: Record<string, ZoneVisualMeta> = {
 
 export type TopologyFilterMode = "all" | "verified" | "high_risk" | "sessions";
 
+/** TopologyView lens: the default 4-zone attack topology or the exploration lineage. */
+export type TopologyLens = "attack" | "exploration";
+
 export type TopologySelection =
   | { kind: "node"; id: string }
   | { kind: "edge"; id: string }

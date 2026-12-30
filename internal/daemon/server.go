@@ -223,6 +223,7 @@ func New(cfg Config) (*Server, error) {
 	mux.HandleFunc("/api/v1/overview", s.withAuth(s.handleOverview))
 	mux.HandleFunc("/api/v1/board", s.withAuth(s.handleBoard))
 	mux.HandleFunc("/api/v1/topology", s.withAuth(s.handleTopology))
+	mux.HandleFunc("/api/v1/exploration", s.withAuth(s.handleExploration))
 	mux.HandleFunc("/api/v1/tasks", s.withAuth(s.handleTasks))
 	mux.HandleFunc("/api/v1/tasks/", s.withAuth(s.handleTaskSubroutes))
 	mux.HandleFunc("/api/v1/assets", s.withAuth(s.handleAssets))
@@ -1354,6 +1355,13 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, snap)
 
+	case "exploration":
+		if r.Method != http.MethodGet {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+			return
+		}
+		s.writeExplorationProjection(w, r, taskID)
+
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown task endpoint"})
 	}
@@ -1453,6 +1461,32 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, snap)
+}
+
+// handleExploration serves the read-only exploration projection for the task
+// named by ?task_id=<tsk_*|PWN-N> (or the latest active task when omitted),
+// mirroring GET /api/v1/tasks/<ref>/exploration.
+func (s *Server) handleExploration(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
+	s.writeExplorationProjection(w, r, r.URL.Query().Get("task_id"))
+}
+
+// writeExplorationProjection builds and writes the projection, mapping an
+// unknown task reference to 404 and other failures to 500 like handleTopology.
+func (s *Server) writeExplorationProjection(w http.ResponseWriter, r *http.Request, taskRef string) {
+	proj, err := s.cfg.Platform.Store().BuildExplorationProjection(r.Context(), taskRef)
+	if err != nil {
+		if errors.Is(err, platform.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, proj)
 }
 
 func (s *Server) handleEvidenceSubroutes(w http.ResponseWriter, r *http.Request) {

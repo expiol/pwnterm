@@ -10,6 +10,26 @@ verification authority.
 projection, err := store.BuildExplorationProjection(ctx, taskRef)
 ```
 
+HTTP (authenticated, read-only):
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+  'http://127.0.0.1:8787/api/v1/exploration?task_id=PWN-1'
+curl -H "Authorization: Bearer $TOKEN" \
+  'http://127.0.0.1:8787/api/v1/tasks/PWN-1/exploration'
+```
+
+CLI:
+
+```bash
+pwnterm task exploration PWN-1
+pwnterm task exploration PWN-1 --json
+```
+
+The Web topology page exposes the projection as an "Exploration graph" lens
+beside the existing attack topology; the issue drawer and attack-tree tab link
+to it directly.
+
 Types live in `internal/platform/exploration_projection.go`:
 
 - `ExplorationProjection`
@@ -53,7 +73,9 @@ Types live in `internal/platform/exploration_projection.go`:
 
 ## Limits / next
 
-- Not yet exposed through API/CLI/Web UI or coverage calculations.
+- Exposed through API, CLI and the topology exploration lens; not yet part of
+  coverage calculations.
 - Hint derivation is explicit-only; no automatic hint synthesis yet.
 - List reads use existing Store limits (up to 500 per collection); no pagination.
 - Projection is derived on demand, not persisted.
+- Finding-level lineage focus and status filtering are next.

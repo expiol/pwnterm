@@ -29,6 +29,9 @@ func TestBuildSubAgentUsesDedicatedPrompt(t *testing.T) {
 		"1-65535",
 		"pentest*",
 		"LIMIT 1-3",
+		"measured impact (numbers/denominator plus evidence)",
+		"reproduction steps, root cause and a repeat-check",
+		"label insufficient evidence honestly",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("sub-agent prompt missing %q:\n%s", want, prompt)

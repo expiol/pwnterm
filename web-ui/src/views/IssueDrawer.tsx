@@ -5,6 +5,7 @@ import { COL_LABELS, COLUMNS } from "../lib/i18n";
 import { cx, fullTime, statusTone, timeAgo } from "../lib/format";
 import { issueRef, useWorkspace } from "../lib/workspace";
 import { evidenceToItem } from "../lib/evidence";
+import { buildTaskPulse, type PulseStepKind } from "../lib/taskPulse";
 import { Icon } from "../components/Icon";
 import { Markdown } from "../components/Markdown";
 import { NodeBadge } from "../components/NodeBadge";
@@ -30,7 +31,10 @@ import { LiveEntry } from "./LiveEntry";
 
 type DrawerTab = "activity" | "assets" | "findings" | "evidence" | "graph" | "agents" | "cli";
 
-export function IssueDrawer({ onOpenTopology }: { onOpenTopology?: (issueKey: string) => void } = {}) {
+export function IssueDrawer({
+  onOpenTopology,
+  onOpenExploration,
+}: { onOpenTopology?: (issueKey: string) => void; onOpenExploration?: (issueKey: string) => void } = {}) {
   const {
     t,
     lang,
@@ -76,6 +80,18 @@ export function IssueDrawer({ onOpenTopology }: { onOpenTopology?: (issueKey: st
                 >
                   <Icon name="topology" size={13} />
                   <span>{t("攻击拓扑", "Topology")}</span>
+                </button>
+              )}
+              {onOpenExploration && (
+                <button
+                  className="btn btn-sm"
+                  onClick={() => {
+                    closeIssue();
+                    onOpenExploration(key);
+                  }}
+                >
+                  <Icon name="branch" size={13} />
+                  <span>{t("探索图谱", "Exploration")}</span>
                 </button>
               )}
               <button className="btn btn-sm" onClick={() => void runIssueOnCLI(key)}>
@@ -161,11 +177,23 @@ export function IssueDrawer({ onOpenTopology }: { onOpenTopology?: (issueKey: st
           />
           <div className="drawer-body">
             <TabPanel idBase="issue" value={tab}>
-              {tab === "activity" && <ActivityTab d={d} />}
+              {tab === "activity" && <ActivityTab d={d} onNavigate={setTab} />}
               {tab === "assets" && <AssetsTab d={d} />}
               {tab === "findings" && <FindingsTab d={d} />}
               {tab === "evidence" && <EvidenceTab d={d} />}
-              {tab === "graph" && <GraphTab d={d} />}
+              {tab === "graph" && (
+                <GraphTab
+                  d={d}
+                  onOpenExploration={
+                    onOpenExploration
+                      ? () => {
+                          closeIssue();
+                          onOpenExploration(key);
+                        }
+                      : undefined
+                  }
+                />
+              )}
               {tab === "agents" && <AgentsTab runs={issueRuns} entries={issueEntries} />}
               {tab === "cli" && <CliTab issueKey={key} taskId={d.task.id} />}
             </TabPanel>
@@ -184,7 +212,97 @@ const KIND_TONE: Record<TaskComment["kind"], Tone> = {
   steer: "warn",
 };
 
-function ActivityTab({ d }: { d: TaskDetailResponse }) {
+function pulseStepText(kind: PulseStepKind, count: number, t: (zh: string, en: string) => string): string {
+  switch (kind) {
+    case "approvals":
+      return t(`处理待审批操作 (${count})`, `Resolve pending approvals (${count})`);
+    case "candidates":
+      return t(`验证候选漏洞 (${count})`, `Verify candidate findings (${count})`);
+    case "runningHypotheses":
+      return t(`跟踪运行中假设 (${count})`, `Follow running hypotheses (${count})`);
+    case "pendingHypotheses":
+      return t(`推进待执行假设 (${count})`, `Advance pending hypotheses (${count})`);
+    case "waitingHypotheses":
+      return t(`等待审批的假设 (${count})`, `Hypotheses waiting for approval (${count})`);
+    case "coverageGap":
+      return t(`继续覆盖剩余资产 (${count})`, `Cover remaining assets (${count})`);
+    case "reportReady":
+      return t("当前没有阻塞项，可生成报告或结束任务", "No blockers — ready to report or close");
+  }
+  return "";
+}
+
+function TaskPulseSection({ d, onNavigate }: { d: TaskDetailResponse; onNavigate: (tab: DrawerTab) => void }) {
+  const { t } = useWorkspace();
+  const pulse = buildTaskPulse(d);
+  const coverage = pulse.coverage;
+  return (
+    <section>
+      <SectionLabel>{t("任务态势", "Task pulse")}</SectionLabel>
+      {coverage && (
+        <div className="coverage">
+          <div className="coverage-row">
+            <span>{t("测试覆盖", "Coverage")}</span>
+            <span className="mono">
+              {coverage.tested}/{coverage.total} · {coverage.percent}%
+            </span>
+          </div>
+          <div
+            className="meter"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={coverage.percent}
+            aria-label={t("测试覆盖", "Coverage")}
+          >
+            <span style={{ width: `${coverage.percent}%` }} />
+          </div>
+        </div>
+      )}
+      <div className="pill-row">
+        <Pill tone={pulse.hypotheses.running > 0 ? "info" : "neutral"}>
+          {t(
+            `假设 运行 ${pulse.hypotheses.running} / 待执行 ${pulse.hypotheses.pending}`,
+            `Hypotheses ${pulse.hypotheses.running} running / ${pulse.hypotheses.pending} pending`
+          )}
+        </Pill>
+        <Pill tone={pulse.findings.candidate > 0 ? "warn" : "neutral"}>
+          {t(
+            `候选漏洞 ${pulse.findings.candidate} / 其他 ${pulse.findings.other}`,
+            `Candidates ${pulse.findings.candidate} / other ${pulse.findings.other}`
+          )}
+        </Pill>
+        <Pill tone={pulse.approvalsPending > 0 ? "bad" : "neutral"}>
+          {t(`待审批 ${pulse.approvalsPending}`, `Pending approvals ${pulse.approvalsPending}`)}
+        </Pill>
+      </div>
+      <div className="pill-row">
+        {pulse.steps.map((step) => {
+          const label = pulseStepText(step.kind, step.count, t);
+          if (step.kind === "reportReady" || !step.tab) {
+            return (
+              <Pill key={step.kind} tone={step.tone}>
+                {label}
+              </Pill>
+            );
+          }
+          return (
+            <button
+              key={step.kind}
+              type="button"
+              className="btn btn-sm"
+              onClick={() => onNavigate(step.tab as DrawerTab)}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function ActivityTab({ d, onNavigate }: { d: TaskDetailResponse; onNavigate: (tab: DrawerTab) => void }) {
   const { t, lang, openIssue, postComment, addSubTask } = useWorkspace();
   const [text, setText] = useState("");
   const [steer, setSteer] = useState(false);
@@ -219,6 +337,8 @@ function ActivityTab({ d }: { d: TaskDetailResponse }) {
           </div>
         )}
       </section>
+
+      <TaskPulseSection d={d} onNavigate={onNavigate} />
 
       <section>
         <SectionLabel>
@@ -469,10 +589,18 @@ function EvidenceTab({ d }: { d: TaskDetailResponse }) {
 const HYP_TONE = (s: Hypothesis["status"]): Tone =>
   s === "verified" ? "ok" : s === "waiting_approval" ? "bad" : s === "running" ? "warn" : "neutral";
 
-function GraphTab({ d }: { d: TaskDetailResponse }) {
+function GraphTab({ d, onOpenExploration }: { d: TaskDetailResponse; onOpenExploration?: () => void }) {
   const { t } = useWorkspace();
   return (
     <div className="tab-stack">
+      {onOpenExploration && (
+        <div className="pill-row">
+          <button type="button" className="btn btn-sm" onClick={onOpenExploration}>
+            <Icon name="branch" size={13} />
+            <span>{t("在探索图谱中查看任务谱系", "View task lineage in exploration graph")}</span>
+          </button>
+        </div>
+      )}
       <section>
         <SectionLabel>
           {t("测试身份", "Identities")} <span className="count">{d.identities.length}</span>

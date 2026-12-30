@@ -122,6 +122,7 @@ func BuildSubAgent(opts SubAgentOptions) string {
 	b.WriteString("\n# Report contract\n")
 	b.WriteString("- Return a concrete final report, not a completion notice or an offer to continue.\n")
 	b.WriteString("- Include findings, evidence, files/symbols/resources inspected, and the next action the parent should take.\n")
+	b.WriteString("- For findings, state measured impact (numbers/denominator plus evidence), reproduction steps, root cause and a repeat-check; label insufficient evidence honestly.\n")
 	b.WriteString("- For blocked or failed work, state the exact blocker, what you tried, and what evidence is still missing.\n")
 	return strings.TrimRight(b.String(), "\n")
 }

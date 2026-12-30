@@ -122,7 +122,11 @@ See [P1-EVIDENCE-SUFFICIENCY.md](P1-EVIDENCE-SUFFICIENCY.md).
 - Engagement-scoped canonical asset graph with task anchors.
 - Explicit typed exploration projection (`goal/intent/fact/finding/hint` +
   `spawns/derived_from/yields/proves`) — **first read-only slice implemented**,
-  see [P2-EXPLORATION-PROJECTION.md](P2-EXPLORATION-PROJECTION.md).
+  exposed through API/CLI and the topology exploration lens, see
+  [P2-EXPLORATION-PROJECTION.md](P2-EXPLORATION-PROJECTION.md).
+- Task lifecycle prompt and task-pulse UX now surface completion discipline,
+  coverage and next actions; ARTEX management learnings are recorded in
+  [ARTEX-MANAGEMENT-LEARNINGS.md](ARTEX-MANAGEMENT-LEARNINGS.md).
 - Planner todolist/plan artifact and loop/stagnation pivot detection.
 - Candidate lessons with trust labels; display-only by default.
 - Coverage frontier over surface × risk × actor with waivers.

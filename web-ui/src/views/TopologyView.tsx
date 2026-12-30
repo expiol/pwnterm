@@ -10,6 +10,7 @@ import {
   type LayoutEdgePath,
   type LayoutNodeBox,
   type TopologyFilterMode,
+  type TopologyLens,
   type TopologySelection,
 } from "../lib/topology";
 import { issueRef, useListQuery, useWorkspace } from "../lib/workspace";
@@ -18,6 +19,9 @@ import { GraphEvidencePanel } from "../components/GraphEvidencePanel";
 import { Icon, type IconName } from "../components/Icon";
 import { NodeBadge } from "../components/NodeBadge";
 import { EmptyState, ErrorState, IconButton, Pill, Segmented, SevBadge, Skeleton } from "../components/ui";
+import { ExplorationGraph } from "./ExplorationGraph";
+
+export type { TopologyLens } from "../lib/topology";
 
 type Translate = (zh: string, en: string) => string;
 
@@ -145,13 +149,35 @@ export function TopologyView({
   focusTaskKey,
   onClearFocusTask,
   onOpenConnect,
+  initialLens = "attack",
+  lens: controlledLens,
+  onLensChange,
 }: {
   focusTaskKey?: string;
   onClearFocusTask?: () => void;
   onOpenConnect?: () => void;
+  /** Initial lens when uncontrolled. Defaults to "attack" so existing callers are unchanged. */
+  initialLens?: TopologyLens;
+  /** Optional controlled lens. When supplied, the toolbar switch reports via onLensChange. */
+  lens?: TopologyLens;
+  onLensChange?: (lens: TopologyLens) => void;
 }) {
   const { t, board, query, openIssue } = useWorkspace();
   const tasks = board?.tasks || [];
+
+  const [localLens, setLocalLens] = useState<TopologyLens>(initialLens);
+  const activeLens = controlledLens ?? localLens;
+  const setLens = useCallback(
+    (next: TopologyLens) => {
+      setLocalLens(next);
+      onLensChange?.(next);
+    },
+    [onLensChange]
+  );
+  // Keep an uncontrolled view in step with a parent-supplied initialLens (deep links).
+  useEffect(() => {
+    if (controlledLens === undefined) setLocalLens(initialLens);
+  }, [initialLens, controlledLens]);
 
   const [selectedTaskRef, setSelectedTaskRef] = useState<string>(() => focusTaskKey || "");
   const [filterMode, setFilterMode] = useState<TopologyFilterMode>("all");
@@ -164,9 +190,13 @@ export function TopologyView({
       setSelectedTaskRef(focusTaskKey);
       setSelection(null);
       setAttackPathIdx(null);
+      // Follow the caller's requested lens on an uncontrolled view. Existing
+      // "View in Topology" callers keep the default attack lens; an exploration
+      // deep link can pass initialLens="exploration". Controlled parents own lens.
+      if (controlledLens === undefined) setLocalLens(initialLens);
       onClearFocusTask?.();
     }
-  }, [focusTaskKey, onClearFocusTask]);
+  }, [focusTaskKey, onClearFocusTask, initialLens, controlledLens]);
 
   // Default to the first running/in_progress task when tasks load and user hasn't explicitly chosen "fleet-only"
   useEffect(() => {
@@ -272,7 +302,7 @@ export function TopologyView({
   // Auto-fit when switching tasks or first loading layout
   const lastFittedTaskRef = useRef<string>("");
   useEffect(() => {
-    if (!layout || !snapshot) return;
+    if (activeLens !== "attack" || !layout || !snapshot) return;
     const key = `${snapshot.taskId || "fleet"}:${layout.nodes.length}`;
     if (lastFittedTaskRef.current !== key) {
       const first = lastFittedTaskRef.current === "";
@@ -280,7 +310,7 @@ export function TopologyView({
       const id = window.requestAnimationFrame(() => fitCanvas(!first));
       return () => window.cancelAnimationFrame(id);
     }
-  }, [layout, snapshot, fitCanvas]);
+  }, [layout, snapshot, fitCanvas, activeLens]);
 
   // A selected card can end up off-screen — picked from the inspector's hop list, or hidden
   // when the inspector opens and the canvas narrows (on phones it stacks below). Glide it back
@@ -289,7 +319,7 @@ export function TopologyView({
   viewRef.current = view;
   const selectedNodeKey = selection?.kind === "node" ? selection.id : null;
   useEffect(() => {
-    if (!selectedNodeKey || !layout) return;
+    if (activeLens !== "attack" || !selectedNodeKey || !layout) return;
     let raf2 = 0;
     // Two frames: the first lets the inspector take its place, the second measures the result.
     const raf1 = window.requestAnimationFrame(() => {
@@ -321,10 +351,11 @@ export function TopologyView({
       window.cancelAnimationFrame(raf1);
       window.cancelAnimationFrame(raf2);
     };
-  }, [selectedNodeKey, layout]);
+  }, [selectedNodeKey, layout, activeLens]);
 
   // Keyboard: Esc clears focus, 0 fits, + / - zoom. Browser shortcuts (Cmd/Ctrl) pass through.
   useEffect(() => {
+    if (activeLens !== "attack") return;
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
       const el = e.target as HTMLElement;
@@ -342,13 +373,13 @@ export function TopologyView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selection, attackPathIdx, fitCanvas, zoomAt, clearFocus]);
+  }, [selection, attackPathIdx, fitCanvas, zoomAt, clearFocus, activeLens]);
 
   // Non-passive wheel listener so Ctrl/Cmd + wheel / trackpad pinch zooms only
   // the topology canvas (around the pointer) without triggering page zoom.
   useEffect(() => {
     const vp = viewportRef.current;
-    if (!vp) return;
+    if (!vp || activeLens !== "attack") return;
     const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
       if (e.ctrlKey || e.metaKey) {
@@ -362,7 +393,7 @@ export function TopologyView({
     };
     vp.addEventListener("wheel", handleWheel, { passive: false });
     return () => vp.removeEventListener("wheel", handleWheel);
-  }, [layout, zoomAt]);
+  }, [layout, zoomAt, activeLens]);
 
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
@@ -431,6 +462,10 @@ export function TopologyView({
 
   const summary = snapshot?.summary;
   const attackPaths = snapshot?.attackPaths || [];
+  const selectedIssueKey = useMemo(() => {
+    if (!selectedTaskRef || selectedTaskRef === "__fleet__") return "";
+    return tasks.find((tk) => issueRef(tk) === selectedTaskRef)?.issueKey || "";
+  }, [tasks, selectedTaskRef]);
 
   // What the focus banner names: the selected node/edge, or the attack path.
   const focusLabel = useMemo(() => {
@@ -455,13 +490,14 @@ export function TopologyView({
     setStripFade(!!el && el.scrollWidth - el.clientWidth - el.scrollLeft > 4);
   }, []);
   useEffect(() => {
+    if (activeLens !== "attack") return;
     const el = stripRef.current;
     if (!el) return;
     updateStripFade();
     const ro = new ResizeObserver(updateStripFade);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [updateStripFade, summary, attackPaths.length]);
+  }, [updateStripFade, summary, attackPaths.length, activeLens]);
 
   return (
     <div className="view topo-view">
@@ -489,56 +525,88 @@ export function TopologyView({
             <Icon name="chevronDown" size={13} />
           </label>
 
-          <Segmented<TopologyFilterMode>
-            label={t("拓扑视图筛选", "Topology filter")}
-            value={filterMode}
-            onChange={(m) => {
-              setFilterMode(m);
-              setSelection(null);
-            }}
+          <Segmented<TopologyLens>
+            label={t("拓扑视图切换", "Topology lens")}
+            value={activeLens}
+            onChange={setLens}
             options={[
-              { key: "all", label: t("全部拓扑", "All") },
               {
-                key: "verified",
+                key: "attack",
                 label: (
                   <>
-                    {t("实证链路", "Verified")}
-                    {summary?.verifiedFindings ? <span className="seg-count">{summary.verifiedFindings}</span> : null}
+                    <Icon name="topology" size={12} />
+                    {t("攻击拓扑", "Attack topology")}
                   </>
                 ),
               },
-              { key: "high_risk", label: t("高危突破", "High risk") },
               {
-                key: "sessions",
+                key: "exploration",
                 label: (
                   <>
-                    {t("活跃隧道", "Tunnels")}
-                    {summary?.activeSessions ? <span className="seg-count">{summary.activeSessions}</span> : null}
+                    <Icon name="branch" size={12} />
+                    {t("探索图谱", "Exploration graph")}
                   </>
                 ),
               },
             ]}
           />
+
+          {activeLens === "attack" && (
+            <Segmented<TopologyFilterMode>
+              label={t("拓扑视图筛选", "Topology filter")}
+              value={filterMode}
+              onChange={(m) => {
+                setFilterMode(m);
+                setSelection(null);
+              }}
+              options={[
+                { key: "all", label: t("全部拓扑", "All") },
+                {
+                  key: "verified",
+                  label: (
+                    <>
+                      {t("实证链路", "Verified")}
+                      {summary?.verifiedFindings ? <span className="seg-count">{summary.verifiedFindings}</span> : null}
+                    </>
+                  ),
+                },
+                { key: "high_risk", label: t("高危突破", "High risk") },
+                {
+                  key: "sessions",
+                  label: (
+                    <>
+                      {t("活跃隧道", "Tunnels")}
+                      {summary?.activeSessions ? <span className="seg-count">{summary.activeSessions}</span> : null}
+                    </>
+                  ),
+                },
+              ]}
+            />
+          )}
         </div>
 
         <span className="toolbar-spacer" />
 
-        <div className="topo-toolbar-actions">
-          {snapshot?.issueKey && (
-            <button type="button" className="btn btn-sm" onClick={() => openIssue(snapshot.issueKey!)}>
-              <Icon name="external" size={13} />
-              <span className="mono">{snapshot.issueKey}</span>
-            </button>
-          )}
-          {onOpenConnect && (
-            <button type="button" className="btn btn-sm" onClick={onOpenConnect}>
-              <Icon name="plug" size={13} />
-              <span>{t("接入跳板机", "Add Relay")}</span>
-            </button>
-          )}
-        </div>
+        {activeLens === "attack" && (
+          <div className="topo-toolbar-actions">
+            {snapshot?.issueKey && (
+              <button type="button" className="btn btn-sm" onClick={() => openIssue(snapshot.issueKey!)}>
+                <Icon name="external" size={13} />
+                <span className="mono">{snapshot.issueKey}</span>
+              </button>
+            )}
+            {onOpenConnect && (
+              <button type="button" className="btn btn-sm" onClick={onOpenConnect}>
+                <Icon name="plug" size={13} />
+                <span>{t("接入跳板机", "Add Relay")}</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
+      {activeLens === "attack" ? (
+        <>
       {/* Situation strip: counts, then the attack paths that can be spotlighted */}
       {(summary || attackPaths.length > 0) && (
         <div ref={stripRef} className={cx("topo-strip", stripFade && "is-overflowing")} onScroll={updateStripFade}>
@@ -913,6 +981,14 @@ export function TopologyView({
             </aside>
           )}
         </div>
+      )}
+        </>
+      ) : (
+        <ExplorationGraph
+          key={selectedTaskRef || "__none__"}
+          taskRef={selectedTaskRef}
+          issueKeyFallback={selectedIssueKey}
+        />
       )}
     </div>
   );

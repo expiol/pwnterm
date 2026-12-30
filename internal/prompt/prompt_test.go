@@ -103,8 +103,10 @@ func TestBuildKeepsBasePromptCompactAndProgressive(t *testing.T) {
 			ModelID:       "test-model",
 			ScratchpadDir: "/tmp/scratchpad",
 		})
-		if len(out) > 8600 {
-			t.Fatalf("%s base system prompt = %d chars, want <=8600", style, len(out))
+		// 9000 leaves headroom for the Task Lifecycle & Completion Management
+		// section while still catching prompt bloat.
+		if len(out) > 9000 {
+			t.Fatalf("%s base system prompt = %d chars, want <=9000", style, len(out))
 		}
 		t.Logf("%s base system prompt = %d chars", style, len(out))
 		for _, want := range []string{
@@ -122,6 +124,88 @@ func TestBuildKeepsBasePromptCompactAndProgressive(t *testing.T) {
 		}
 		if strings.Contains(out, "Tradecraft red-lines") {
 			t.Fatalf("%s unbound prompt should not inject engagement tradecraft red-lines", style)
+		}
+	}
+}
+
+func TestBuildIncludesTaskLifecycleAndCompletionRules(t *testing.T) {
+	for _, style := range []Style{StyleAggressive, StyleRelaxed, StyleGuarded} {
+		out := Build(Options{Style: style, Cwd: "/tmp", Platform: "linux", Shell: "/bin/sh"})
+		for _, want := range []string{
+			"# Task Lifecycle & Completion Management",
+			"Round acceptance",
+			"goal_met",
+			"Quantitative acceptance",
+			"actual measured values from evidence",
+			"exact (host, path, method, actor)",
+			"at most once with different mechanics",
+			"open, running, paused or recently done",
+			"state how its mechanics differ",
+			"Depth over coverage",
+			"2-3 live routes with distinct mechanisms",
+			"coverage is a floor, not the goal",
+			"depends_on",
+			"currently executable step",
+			"measured impact (numerator/denominator + evidence)",
+			"reproduction steps, root cause, fix and repeat-check",
+			"label insufficient evidence honestly",
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("%s prompt missing lifecycle rule %q", style, want)
+			}
+		}
+	}
+	lifecycle := LifecycleSection()
+	for _, unwanted := range []string{"max_turns", "token cap", "turn limit"} {
+		if strings.Contains(strings.ToLower(lifecycle), unwanted) {
+			t.Fatalf("lifecycle section should not impose hidden limits (%q)", unwanted)
+		}
+	}
+}
+
+func TestPlannerAndWorkerRolesCarryManagementDiscipline(t *testing.T) {
+	planner := PlannerRoleSection(nil)
+	for _, want := range []string{
+		"Round acceptance",
+		"never call goal_met while criteria are unmet",
+		"open, running, paused or recently completed",
+		"how its mechanics differ",
+		"exact (host, path, method, actor)",
+		"2-3 live routes with distinct mechanisms",
+		"coverage is a floor, not the goal",
+		"depends_on",
+		"currently executable step",
+	} {
+		if !strings.Contains(planner, want) {
+			t.Fatalf("planner role prompt missing management rule %q", want)
+		}
+	}
+	for _, want := range []string{
+		"search_worker_traces",
+		"[observation-only: unverified before turn limit]",
+		"Frozen Approvals",
+	} {
+		if !strings.Contains(planner, want) {
+			t.Fatalf("planner role prompt lost existing rule %q", want)
+		}
+	}
+
+	worker := WorkerRoleSection("hyp_1", "web", "L1", "Verify login boundary", "https://app.example.com/login", "", "", "", 6)
+	for _, want := range []string{
+		"exact (host, path, method, actor)",
+		"at most once with different mechanics",
+		"measured impact (numbers + evidence)",
+		"reproduction steps, root cause",
+		"what remains unverified",
+		"exact blocker",
+	} {
+		if !strings.Contains(worker, want) {
+			t.Fatalf("worker role prompt missing management rule %q", want)
+		}
+	}
+	for _, want := range []string{"Focus EXCLUSIVELY", "single-variable ablation", "Tradecraft red-lines"} {
+		if !strings.Contains(worker, want) {
+			t.Fatalf("worker role prompt lost existing rule %q", want)
 		}
 	}
 }

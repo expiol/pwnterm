@@ -5,6 +5,7 @@ import { Drawer } from "./components/Overlay";
 import { ToastProvider } from "./components/Toast";
 import { ErrorState } from "./components/ui";
 import { useTheme } from "./lib/theme";
+import type { TopologyLens } from "./lib/topology";
 import { useWorkspace, WorkspaceProvider } from "./lib/workspace";
 import { Sidebar, type NavKey } from "./shell/Sidebar";
 import { Topbar } from "./shell/Topbar";
@@ -48,6 +49,7 @@ function Shell() {
   const theme = useTheme();
   const [nav, setNav] = useState<NavKey>("board");
   const [topologyTaskKey, setTopologyTaskKey] = useState("");
+  const [topologyLens, setTopologyLens] = useState<TopologyLens>("attack");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [newIssueCol, setNewIssueCol] = useState<BoardColumn | null>(null);
   const [showRuntimes, setShowRuntimes] = useState(false);
@@ -134,6 +136,8 @@ function Shell() {
           {nav === "board" && <BoardView onNewIssue={(col) => setNewIssueCol(col || "todo")} />}
           {nav === "topology" && (
             <TopologyView
+              lens={topologyLens}
+              onLensChange={setTopologyLens}
               focusTaskKey={topologyTaskKey}
               onClearFocusTask={() => setTopologyTaskKey("")}
               onOpenConnect={() => setShowRuntimes(true)}
@@ -169,6 +173,12 @@ function Shell() {
         >
           <IssueDrawer
             onOpenTopology={(k) => {
+              setTopologyLens("attack");
+              setTopologyTaskKey(k);
+              go("topology");
+            }}
+            onOpenExploration={(k) => {
+              setTopologyLens("exploration");
               setTopologyTaskKey(k);
               go("topology");
             }}

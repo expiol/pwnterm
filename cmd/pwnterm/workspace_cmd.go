@@ -192,6 +192,69 @@ var taskScopeCmd = &cobra.Command{
 	},
 }
 
+var taskExplorationCmd = &cobra.Command{
+	Use:   "exploration <task-ref>",
+	Short: "Show the read-only exploration projection for a task",
+	Long: "Derive the read-only exploration graph (goal, intents, facts, findings, hints) " +
+		"from a task's hypotheses, findings, evidence, and assets. Accepts a tsk_* id or " +
+		"PWN-N issue key. Use --json for the full pwnterm.exploration-projection/1 document.",
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		svc, closeDB, err := openWorkspace()
+		if err != nil {
+			return err
+		}
+		defer closeDB()
+		proj, err := svc.Store().BuildExplorationProjection(context.Background(), args[0])
+		if err != nil {
+			return err
+		}
+		if jsonFlag {
+			raw, err := json.MarshalIndent(proj, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(raw))
+			return nil
+		}
+		header := proj.TaskID
+		if proj.IssueKey != "" {
+			header = proj.IssueKey + " (" + proj.TaskID + ")"
+		}
+		fmt.Printf("task: %s\n", header)
+		fmt.Printf("schema: %s  nodes: %d  edges: %d  anchors: %d\n",
+			proj.SchemaVersion, len(proj.Nodes), len(proj.Edges), len(proj.Anchors))
+
+		fmt.Println("NODES")
+		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(w, "KIND\tID\tSTATUS\tTITLE")
+		for _, n := range proj.Nodes {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", n.Kind, n.ID, n.Status, n.Title)
+		}
+		if err := w.Flush(); err != nil {
+			return err
+		}
+
+		fmt.Println("EDGES")
+		w = tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(w, "RELATION\tSRC\tDST")
+		for _, e := range proj.Edges {
+			fmt.Fprintf(w, "%s\t%s\t%s\n", e.Relation, e.Src, e.Dst)
+		}
+		if err := w.Flush(); err != nil {
+			return err
+		}
+
+		fmt.Println("ANCHORS")
+		w = tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(w, "NODE\tASSET\tTYPE")
+		for _, a := range proj.Anchors {
+			fmt.Fprintf(w, "%s\t%s\t%s\n", a.NodeID, a.AssetID, a.AssetType)
+		}
+		return w.Flush()
+	},
+}
+
 var findingCmd = &cobra.Command{Use: "finding", Short: "Inspect findings"}
 var findingListCmd = &cobra.Command{
 	Use:   "list",
@@ -779,7 +842,7 @@ func runTargetDecision(args []string, approve bool) error {
 
 func initWorkspaceCmds() {
 	rootCmd.AddCommand(taskCmd, findingCmd, evidenceCmd, assetCmd, reportCmd, statsCmd, targetCmd)
-	taskCmd.AddCommand(taskListCmd, taskCreateCmd, taskShowCmd, taskScopeCmd)
+	taskCmd.AddCommand(taskListCmd, taskCreateCmd, taskShowCmd, taskScopeCmd, taskExplorationCmd)
 	targetCmd.AddCommand(targetListCmd, targetApproveCmd, targetDenyCmd)
 	findingCmd.AddCommand(findingListCmd, findingAuditCmd, findingOverrideContradictionCmd, findingAdjudicateCmd, findingRetestCmd)
 	evidenceCmd.AddCommand(evidenceVerifyCmd)

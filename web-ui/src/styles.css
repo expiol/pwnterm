@@ -6733,3 +6733,587 @@ details[open] > summary .fold-chevron {
     padding: 14px 14px 24px;
   }
 }
+
+/* =====================================================================
+   Exploration Graph lens (pwnterm.exploration-projection/1)
+   Reuses the topo canvas, edge, HUD, focus and inspector primitives; the
+   exp-* classes only add exploration-specific cards, legends and fields.
+   ===================================================================== */
+
+.exp-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ---------- Strip: search + kind/relation legends ---------- */
+.exp-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in oklab, var(--surface) 70%, var(--shell));
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+.exp-strip::-webkit-scrollbar {
+  display: none;
+}
+.exp-strip .toolbar-spacer {
+  min-width: 0;
+}
+.exp-search {
+  flex: 0 1 250px;
+  width: 250px;
+  min-width: 190px;
+}
+.exp-search input:disabled {
+  cursor: not-allowed;
+}
+.exp-search-clear {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  color: var(--muted);
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.exp-search-clear:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.exp-kind-filter,
+.exp-rel-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.exp-strip-caption {
+  margin-right: 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.exp-kind-btn {
+  --nc: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease),
+    opacity var(--dur) var(--ease);
+}
+.exp-kind-btn:hover:not(:disabled) {
+  color: var(--fg);
+  border-color: var(--border-strong);
+}
+.exp-kind-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.exp-kind-btn.active {
+  color: var(--fg);
+  border-color: color-mix(in oklab, var(--nc) 55%, var(--border-strong));
+  background: var(--surface);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--nc) 16%, transparent);
+}
+.exp-kind-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.exp-kind-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--nc);
+}
+.exp-kind-count {
+  color: var(--faint);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.exp-rel-item {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.exp-rel-item .line {
+  color: var(--ec);
+}
+.exp-rel-item.exp-rel-derived_from .line {
+  border-top-style: dashed;
+  border-top-width: 2px;
+}
+.exp-rel-desc {
+  color: var(--faint);
+  font-size: 10px;
+}
+.exp-rel-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--ec);
+}
+
+.exp-result-count {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.exp-issue-btn {
+  flex-shrink: 0;
+}
+
+/* ---------- Relation palette (nodes use --nc, edges use --ec) ---------- */
+.exp-rel-spawns {
+  --ec: var(--accent);
+  --nc: var(--accent);
+}
+.exp-rel-derived_from {
+  --ec: var(--blue);
+  --nc: var(--blue);
+}
+.exp-rel-yields {
+  --ec: var(--green);
+  --nc: var(--green);
+}
+.exp-rel-proves {
+  --ec: var(--amber);
+  --nc: var(--amber);
+}
+.exp-rel-other {
+  --ec: var(--muted);
+  --nc: var(--muted);
+}
+
+/* ---------- Node kind palette ---------- */
+.exp-node,
+.exp-kind-btn,
+.exp-insp-icon,
+.exp-insp-kind-chip {
+  --nc: var(--muted);
+}
+.exp-node.kind-goal,
+.exp-kind-btn.kind-goal,
+.exp-insp-icon.kind-goal,
+.exp-insp-kind-chip.kind-goal {
+  --nc: var(--accent);
+}
+.exp-node.kind-intent,
+.exp-kind-btn.kind-intent,
+.exp-insp-icon.kind-intent,
+.exp-insp-kind-chip.kind-intent {
+  --nc: var(--blue);
+}
+.exp-node.kind-fact,
+.exp-kind-btn.kind-fact,
+.exp-insp-icon.kind-fact,
+.exp-insp-kind-chip.kind-fact {
+  --nc: var(--green);
+}
+.exp-node.kind-finding,
+.exp-kind-btn.kind-finding,
+.exp-insp-icon.kind-finding,
+.exp-insp-kind-chip.kind-finding {
+  --nc: var(--red);
+}
+.exp-node.kind-hint,
+.exp-kind-btn.kind-hint,
+.exp-insp-icon.kind-hint,
+.exp-insp-kind-chip.kind-hint {
+  --nc: var(--amber);
+}
+
+/* Relation chips in the edge inspector reuse --nc; keep the relation hue
+   ahead of the generic kind palette above. */
+.exp-insp-kind-chip.exp-rel-spawns {
+  --nc: var(--accent);
+}
+.exp-insp-kind-chip.exp-rel-derived_from {
+  --nc: var(--blue);
+}
+.exp-insp-kind-chip.exp-rel-yields {
+  --nc: var(--green);
+}
+.exp-insp-kind-chip.exp-rel-proves {
+  --nc: var(--amber);
+}
+.exp-insp-kind-chip.exp-rel-other {
+  --nc: var(--muted);
+}
+
+/* ---------- Canvas edges ---------- */
+.exp-edge-pill {
+  max-width: 140px;
+  color: var(--ec);
+}
+.exp-edge-pill.exp-rel-derived_from {
+  border-style: dashed;
+}
+
+/* ---------- Node cards ---------- */
+/* Geometry comes from EXPLORATION_NODE_WIDTH/HEIGHT in lib/exploration.ts. */
+.exp-node {
+  --nc: var(--border-strong);
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px 10px 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  z-index: 4;
+  overflow: hidden;
+  text-align: left;
+  animation: topo-node-in 260ms var(--ease) backwards;
+  transition:
+    transform 160ms var(--ease),
+    box-shadow 160ms var(--ease),
+    border-color 160ms var(--ease),
+    opacity 200ms var(--ease),
+    filter 200ms var(--ease);
+}
+.exp-node::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--nc);
+}
+.exp-node:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in oklab, var(--accent) 60%, var(--border-strong));
+  box-shadow: var(--shadow-lg);
+  z-index: 7;
+}
+.exp-node:active {
+  transform: translateY(-1px) scale(0.995);
+}
+.exp-node:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  z-index: 8;
+}
+.exp-node.is-selected {
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 3px color-mix(in oklab, var(--accent) 26%, transparent),
+    var(--shadow-lg);
+  z-index: 8;
+}
+.exp-node.is-highlighted:not(.is-selected) {
+  border-color: color-mix(in oklab, var(--accent) 55%, var(--border-strong));
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--accent) 20%, transparent), var(--shadow-sm);
+}
+.exp-node.is-dimmed {
+  opacity: 0.3;
+  filter: saturate(0.4);
+}
+.exp-node.is-dimmed:hover {
+  opacity: 0.75;
+  filter: none;
+}
+
+.exp-node-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  flex-shrink: 0;
+}
+.exp-node-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--nc);
+}
+.exp-node-kind {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.exp-node .exp-node-status {
+  margin-left: auto;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 56%;
+  height: 18px;
+  padding: 0 6px;
+  font-size: 9.5px;
+}
+.exp-node-title {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  line-height: 1.35;
+  font-weight: 600;
+  color: var(--fg);
+}
+.exp-node-meta {
+  flex-shrink: 0;
+  min-height: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--muted);
+}
+
+/* ---------- Inspector additions ---------- */
+.exp-insp-kind-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px 0 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--fg-2);
+  background: color-mix(in oklab, var(--nc) 9%, var(--surface));
+  border: 1px solid color-mix(in oklab, var(--nc) 24%, var(--border));
+  white-space: nowrap;
+}
+.exp-insp-icon.kind-goal,
+.exp-insp-icon.kind-intent,
+.exp-insp-icon.kind-fact,
+.exp-insp-icon.kind-finding,
+.exp-insp-icon.kind-hint {
+  color: var(--nc);
+}
+.exp-insp-status {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--muted);
+}
+
+.exp-entry-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--muted-bg);
+}
+.exp-entry-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.exp-entry-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.exp-entry-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.exp-payload {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-raised);
+  overflow: hidden;
+}
+.exp-payload-row {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  gap: 10px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+}
+.exp-payload-row:first-child {
+  border-top: 0;
+}
+.exp-payload-row.is-multiline {
+  grid-template-columns: minmax(0, 1fr);
+}
+.exp-payload-row dt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  color: var(--muted);
+}
+.exp-payload-key {
+  font-size: 9.5px;
+  color: var(--faint);
+}
+.exp-payload-row dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-2);
+}
+.exp-payload-pre {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--fg-2);
+}
+
+.exp-ref-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.exp-ref-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 6px 4px 9px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+}
+.exp-ref-row > .icon {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.exp-ref-id {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--fg-2);
+}
+
+.exp-hop-row .exp-hop-edge {
+  color: var(--ec);
+  background: color-mix(in oklab, var(--ec) 8%, var(--surface));
+  border-color: color-mix(in oklab, var(--ec) 28%, var(--border));
+}
+.exp-hop-row .exp-hop-edge:hover {
+  border-color: var(--ec);
+  color: var(--ec);
+}
+
+.exp-edge-route {
+  --rc: var(--ec);
+}
+.exp-edge-route.exp-rel-derived_from .topo-route-line {
+  border-left-style: dashed;
+}
+
+/* ---------- Exploration responsive ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .exp-node {
+    animation: none;
+  }
+  .exp-stage.is-easing {
+    transition: none;
+  }
+}
+
+@media (max-width: 960px) {
+  .exp-strip {
+    padding: 6px 12px;
+  }
+}
+
+@media (max-width: 640px) {
+  .exp-strip {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    row-gap: 8px;
+    padding: 8px 12px;
+  }
+  .exp-search {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+  }
+  .exp-kind-filter,
+  .exp-rel-legend {
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .exp-kind-filter::-webkit-scrollbar,
+  .exp-rel-legend::-webkit-scrollbar {
+    display: none;
+  }
+  .exp-strip .toolbar-spacer {
+    display: none;
+  }
+  .exp-result-count {
+    margin-left: auto;
+  }
+  .exp-payload-row {
+    grid-template-columns: 96px minmax(0, 1fr);
+  }
+  .exp-payload-row.is-multiline {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
