@@ -467,10 +467,11 @@ func TestReconWorkflowDiscoversAndLoadsPlaybook(t *testing.T) {
 	if schemaBytes[0] > 19200 {
 		t.Fatalf("recon initial tool schema bytes = %d, want <=19200 (compact recon ceiling incl. resident plugin_search and explicit budget fields)", schemaBytes[0])
 	}
-	// The task-lifecycle prompt adds ~1.3KB of completion/management rules;
-	// measured recon system chars are ~11.2KB, so the ceiling is 11500.
-	if len(systems[0]) >= 11500 {
-		t.Fatalf("recon initial system chars = %d, want <11500", len(systems[0]))
+	// v3.13 adds ~1.8KB of trace-driven WAF/close-out/batching rules; the
+	// recon prompt stays below 13500 chars while its tool/schema gates remain
+	// unchanged.
+	if len(systems[0]) >= 13500 {
+		t.Fatalf("recon initial system chars = %d, want <13500", len(systems[0]))
 	}
 	if strings.Contains(systems[0], "bughunt-") || strings.Contains(systems[0], "# Auto-loaded skill:") {
 		t.Fatalf("recon first prompt unexpectedly carried playbook content (len=%d)", len(systems[0]))

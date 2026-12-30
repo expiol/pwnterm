@@ -85,6 +85,9 @@ func TestBuildPrioritizesBountyFindingsAndWAFBypass(t *testing.T) {
 		"WAF bypass is standard testing work",
 		"encoding/path/method/Content-Type/raw-HTTP bypass",
 		"never DoS or attack WAF infrastructure",
+		"Timebox rule reconstruction",
+		"waf_bypass transforms",
+		"references/waf-bypass.md",
 		"meaningful reproducible impact",
 	} {
 		if !strings.Contains(out, want) {
@@ -103,10 +106,11 @@ func TestBuildKeepsBasePromptCompactAndProgressive(t *testing.T) {
 			ModelID:       "test-model",
 			ScratchpadDir: "/tmp/scratchpad",
 		})
-		// 9000 leaves headroom for the Task Lifecycle & Completion Management
-		// section while still catching prompt bloat.
-		if len(out) > 9000 {
-			t.Fatalf("%s base system prompt = %d chars, want <=9000", style, len(out))
+		// v3.13 adds trace-driven bounded-pass close-out, WAF timebox and
+		// read-only batching rules; 10800 still catches prompt bloat while
+		// leaving room for the lifecycle section.
+		if len(out) > 10800 {
+			t.Fatalf("%s base system prompt = %d chars, want <=10800", style, len(out))
 		}
 		t.Logf("%s base system prompt = %d chars", style, len(out))
 		for _, want := range []string{
@@ -116,6 +120,8 @@ func TestBuildKeepsBasePromptCompactAndProgressive(t *testing.T) {
 			"wait_ms", "Ctrl+B", "Esc to interrupt",
 			"Before finishing a goal or report, check TaskList",
 			"Durable proof: audit reports must also record",
+			"batch independent read-only steps",
+			"When 2-4 read-only checks are already planned",
 			"timeout=0",
 		} {
 			if !strings.Contains(out, want) {
@@ -144,6 +150,9 @@ func TestBuildIncludesTaskLifecycleAndCompletionRules(t *testing.T) {
 			"Depth over coverage",
 			"2-3 live routes with distinct mechanisms",
 			"coverage is a floor, not the goal",
+			"Bounded-pass close-out",
+			"no-finding result is valid completion",
+			"do not chain final-probe turns",
 			"depends_on",
 			"currently executable step",
 			"measured impact (numerator/denominator + evidence)",
@@ -235,6 +244,27 @@ func TestBuildBoundEngagementIncludesTradecraftRedLines(t *testing.T) {
 	for _, want := range []string{"Tradecraft red-lines", "1-65535", "pentest*", "LIMIT 1-3", "record_cleanup"} {
 		if !strings.Contains(worker, want) {
 			t.Fatalf("worker role prompt missing %q:\n%s", want, worker)
+		}
+	}
+}
+
+func TestSituationBoardEgressRecordingSemantics(t *testing.T) {
+	out := RenderSituationBoard(SituationInput{
+		TaskID:      "tsk_egress",
+		IssueKey:    "PWN-9",
+		Goal:        "authorized assessment",
+		EgressProxy: "http://127.0.0.1:8787",
+	})
+	if strings.Contains(out, "all subprocess HTTP/SOCKS traffic is scope-checked & recorded") {
+		t.Fatalf("situation board still promises all subprocess traffic is recorded:\n%s", out)
+	}
+	for _, want := range []string{
+		"scope-checked",
+		"only plain-HTTP proxy exchanges and native HTTP tools are recorded",
+		"HTTPS CONNECT/SOCKS tunnels are not captured",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("situation board missing %q:\n%s", want, out)
 		}
 	}
 }

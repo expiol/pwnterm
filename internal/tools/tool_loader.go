@@ -28,7 +28,7 @@ const ToolSearchName = "ToolSearch"
 // budget asserted in bughunt_playbooks_test.go.
 const playbookToolSearchHint = ` For PwnTerm skill playbooks (bug-hunt: BOLA/IDOR, auth-boundary, SSRF, SQLi, XSS, upload/path, JWT, GraphQL, race, backup, LLM/prompt injection, AD Kerberos/ADCS, Linux privesc, Cloud/K8s IAM), search "skill" to load the Skill tool, then call it with the skill name.`
 
-const descToolSearch = `Load specialized deferred tools on demand before calling them (loaded schemas stay active for this session). Covers HTTP & protocol probes (http_request, raw_http_request, http_race_probe, request_mutator, ws_probe, oast_allocate, oast_poll), authz/session/graph (upsert_identity, identity_session, traffic_replay_matrix, id_flow_graph, run_oracle, attack_paths), recon/audit/intel (js_recon, openapi_diff, code_route_recon, vuln_intel, ad_triage, cloud_audit, bin_triage, sync_recon), findings/evidence/sessions (report_finding, record_evidence, read_artifact_slice, session_open, session_send, manage_criteria, TaskGet, TaskList, TaskKill, EnterPlanMode), plus tool_catalog, tool_install, plugin_install and MCP tools.`
+const descToolSearch = `Load specialized deferred tools on demand before calling them (loaded schemas stay active for this session). Covers HTTP & protocol probes (http_request, raw_http_request, http_race_probe, request_mutator incl. built-in waf_bypass transforms, ws_probe, oast_allocate, oast_poll), authz/session/graph (upsert_identity, identity_session, traffic_search with traffic_id detail, traffic_replay_matrix, id_flow_graph, run_oracle, attack_paths), recon/audit/intel (js_recon, openapi_diff, code_route_recon, vuln_intel, ad_triage, cloud_audit, bin_triage, sync_recon), findings/evidence/sessions (report_finding, record_evidence, read_artifact_slice, session_open, session_send, manage_criteria, TaskGet, TaskList, TaskKill, EnterPlanMode), plus tool_catalog, tool_install, plugin_install and MCP tools.`
 
 var defaultResidentTools = map[string]bool{
 	"Bash":                 true,
@@ -376,6 +376,69 @@ func (l *ToolLoader) SearchAndLoad(query string, maxResults int) ([]ToolSearchRe
 	return results, deferredNames
 }
 
+// SearchLoadedStrong reports already-loaded tools that strongly match a
+// ToolSearch query. Without this, a vague capability query can load several
+// weakly-related deferred tools while hiding the fact that an already-loaded
+// tool (for example traffic_search with traffic_id detail) is the right one.
+// It never changes the loaded set and is reported separately from new results.
+func (l *ToolLoader) SearchLoadedStrong(query string, maxResults int) []ToolSearchResult {
+	if l == nil {
+		return nil
+	}
+	if maxResults <= 0 {
+		maxResults = 3
+	}
+	if maxResults > 5 {
+		maxResults = 5
+	}
+	terms := searchTerms(query)
+	if len(terms) == 0 {
+		return nil
+	}
+	all := l.availableTools()
+	l.mu.RLock()
+	loaded := make(map[string]bool, len(l.loaded))
+	for name := range l.loaded {
+		loaded[name] = true
+	}
+	l.mu.RUnlock()
+	type scored struct {
+		tool  types.Tool
+		score int
+	}
+	matches := make([]scored, 0)
+	for _, tool := range all {
+		if tool == nil || !tool.IsEnabled() {
+			continue
+		}
+		name := tool.Name()
+		if name == ToolSearchName || !loaded[name] {
+			continue
+		}
+		if score := scoreTool(tool, query, terms); score > 0 {
+			matches = append(matches, scored{tool: tool, score: score})
+		}
+	}
+	sort.SliceStable(matches, func(i, j int) bool {
+		if matches[i].score != matches[j].score {
+			return matches[i].score > matches[j].score
+		}
+		return matches[i].tool.Name() < matches[j].tool.Name()
+	})
+	if len(matches) > maxResults {
+		matches = matches[:maxResults]
+	}
+	out := make([]ToolSearchResult, 0, len(matches))
+	for _, item := range matches {
+		out = append(out, ToolSearchResult{
+			Name:        item.tool.Name(),
+			Description: summarizeToolDescription(item.tool),
+			Loaded:      true,
+		})
+	}
+	return out
+}
+
 func (l *ToolLoader) markLoaded(results []ToolSearchResult) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -392,14 +455,14 @@ var toolSearchAliases = map[string][]string{
 	"http_request":          {"http", "https", "request", "curl", "fetch", "api", "endpoint", "web"},
 	"raw_http_request":      {"raw http", "smuggling", "crlf", "chunked", "te.cl", "cl.te", "host header", "malformed", "wire", "http/1.1"},
 	"http_race_probe":       {"race", "race condition", "toctou", "double spend", "concurrent", "parallel", "barrier", "single-packet", "http2", "h2", "coupon"},
-	"request_mutator":       {"mutator", "mutate", "hmac", "signature", "sign", "tamper", "encode", "encrypt", "payload", "sandbox"},
+	"request_mutator":       {"mutator", "mutate", "hmac", "signature", "sign", "tamper", "encode", "encrypt", "payload", "sandbox", "waf", "waf_bypass", "bypass"},
 	"js_recon":              {"javascript", "js", "bundle", "webpack", "sourcemap", "frontend", "spa", "secret", "api route"},
 	"openapi_diff":          {"openapi", "swagger", "spec", "shadow api", "undocumented", "endpoint diff", "schema"},
 	"oast_allocate":         {"oast", "oob", "out-of-band", "blind", "ssrf", "xxe", "rce", "callback", "interactsh", "canary", "dns"},
 	"oast_poll":             {"oast", "oob", "out-of-band", "blind", "callback", "poll", "interaction"},
 	"browser":               {"browser", "chrome", "chromium", "headless", "navigate", "page", "screenshot", "click", "dom", "accessibility", "ui", "web app"},
 	"browser_agent":         {"browser agent", "browser_agent", "web automation", "browse", "multi-step web", "ui flow", "browser task"},
-	"traffic_search":        {"traffic", "proxy", "history", "captured", "requests", "http"},
+	"traffic_search":        {"traffic", "proxy", "history", "captured", "requests", "http", "detail", "body", "response", "headers", "exchange", "recorded"},
 	"traffic_replay_matrix": {"bola", "idor", "replay", "authz", "authorization", "access", "cross-tenant", "multi-role", "matrix"},
 	"upsert_identity":       {"identity", "identities", "token", "session", "cookie", "bearer", "role", "credential", "auth"},
 	"list_identities":       {"identity", "identities", "token", "role", "credential", "auth"},
@@ -594,7 +657,8 @@ func (t *ToolSearchTool) Call(ctx context.Context, args json.RawMessage, toolCtx
 		return &types.ToolResult{Error: fmt.Errorf("tool search is not configured"), ToolUseID: toolUseID}, nil
 	}
 	results, deferred := t.loader.SearchAndLoad(query, input.MaxResults)
-	if len(results) == 0 {
+	alreadyStrong := t.loader.SearchLoadedStrong(query, 3)
+	if len(results) == 0 && len(alreadyStrong) == 0 {
 		msg := "No deferred tools matched " + fmt.Sprintf("%q", query) + "."
 		if len(deferred) > 0 {
 			msg += "\nDeferred tools available: " + strings.Join(deferred, ", ")
@@ -604,25 +668,45 @@ func (t *ToolSearchTool) Call(ctx context.Context, args json.RawMessage, toolCtx
 	}
 	loadedNew := make([]string, 0, len(results))
 	already := make([]string, 0, len(results))
+	seen := map[string]bool{}
+	inResults := map[string]bool{}
 	var b strings.Builder
 	for _, r := range results {
+		inResults[r.Name] = true
 		if r.Loaded {
 			already = append(already, r.Name)
+			seen[r.Name] = true
 			continue
 		}
 		loadedNew = append(loadedNew, r.Name)
+		seen[r.Name] = true
+	}
+	for _, r := range alreadyStrong {
+		if !seen[r.Name] {
+			already = append(already, r.Name)
+			seen[r.Name] = true
+		}
 	}
 	if len(loadedNew) > 0 {
 		fmt.Fprintf(&b, "Loaded %d tool(s) for this session: %s.\nTheir full schemas are available starting on your next turn; call them directly then.\n", len(loadedNew), strings.Join(loadedNew, ", "))
 	}
 	if len(already) > 0 {
-		fmt.Fprintf(&b, "Already loaded: %s.\n", strings.Join(already, ", "))
+		fmt.Fprintf(&b, "Already loaded (strong matches, call directly without re-loading): %s.\n", strings.Join(already, ", "))
 	}
 	for _, r := range results {
 		if r.Description == "" {
 			continue
 		}
 		fmt.Fprintf(&b, "- %s: %s\n", r.Name, r.Description)
+	}
+	for _, r := range alreadyStrong {
+		if inResults[r.Name] {
+			continue
+		}
+		if r.Description == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "- %s (already loaded): %s\n", r.Name, r.Description)
 	}
 	return &types.ToolResult{Output: strings.TrimSpace(b.String()), ToolUseID: toolUseID}, nil
 }

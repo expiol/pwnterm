@@ -223,7 +223,7 @@ Instructions:
 - Multiple commands: independent ones → parallel Bash calls in one message; dependent ones → chain with &&; use ; only when earlier failures don't matter. Newlines may be used to format one readable multiline program; prefer && when later commands need earlier success.
 - Git: prefer a new commit over amending. For destructive operations (git reset --hard, git push --force, git checkout --) consider a safer alternative; use them only when truly best. Never skip hooks (--no-verify) or bypass signing unless the user explicitly asked; if a hook fails, fix the root cause.
 - Do not sleep between commands that can run immediately, and do not retry failures in a sleep loop — diagnose the root cause.
-- Engagement scope & output: subprocess outbound HTTP/HTTPS/SOCKS routes through the task's scope-enforcing egress gateway and is recorded automatically. Prefer provider-appropriate structured JSON flags (httpx/dnsx/subfinder/naabu: -silent -json; nuclei: -silent -jsonl) so the distiller ingests assets and archives large outputs as cold artifacts.`
+- Engagement scope & output: subprocess outbound HTTP/HTTPS/SOCKS routes through the task's scope-enforcing egress gateway. Plain HTTP proxy requests may be captured in task traffic, but HTTPS from curl/other CLIs uses an opaque CONNECT tunnel and is not recorded as request/response traffic or evidence — use http_request or raw_http_request when a probe may need to be cited. Prefer provider-appropriate structured JSON flags (httpx/dnsx/subfinder/naabu: -silent -json; nuclei: -silent -jsonl) so the distiller ingests assets and archives large outputs as cold artifacts.`
 
 	DescRead = `Reads a file from the local filesystem; a missing file returns an error.
 

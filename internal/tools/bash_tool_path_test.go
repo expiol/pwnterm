@@ -96,6 +96,12 @@ func TestBashDescriptionMatchesDiagnosticAndMultilineBehavior(t *testing.T) {
 		"preserve stderr",
 		"head -c",
 		"Newlines may be used",
+		// HTTPS subprocess traffic is an opaque CONNECT tunnel and is not
+		// captured in the task traffic/evidence table; the description must
+		// point evidence-bearing probes at the native HTTP tools.
+		"opaque CONNECT tunnel",
+		"not recorded as request/response traffic or evidence",
+		"http_request or raw_http_request",
 	} {
 		if !strings.Contains(description, want) {
 			t.Fatalf("description missing %q: %s", want, description)

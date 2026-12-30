@@ -383,10 +383,10 @@ func TestEvalEndToEndPromptTemplatesWorkspaceLoopAndOutput(t *testing.T) {
 			}
 			// v3.5.1: the resident plugin_search schema adds ~1.9KB, so the
 			// schema gate moves from 30000 to 34000 bytes (measured ~31.9KB).
-			// The task-lifecycle prompt adds ~1.3KB of completion/management
-			// rules; measured system chars are ~11.3KB, so the ceiling moves
-			// from 10200 to 11500 while still catching prompt bloat.
-			if firstRequest.ToolCount > 16 || firstRequest.ToolSchemaBytes >= 34000 || firstRequest.SystemChars >= 11500 {
+			// v3.13 adds trace-driven WAF timebox, bounded-pass close-out,
+			// read-only batching and ledger rules (~1.8KB); the system ceiling
+			// moves to 13500 while tool-count/schema gates stay tight.
+			if firstRequest.ToolCount > 16 || firstRequest.ToolSchemaBytes >= 34000 || firstRequest.SystemChars >= 13500 {
 				t.Fatalf("initial prompt/tool footprint not compact: tools=%d schema_bytes=%d system_chars=%d",
 					firstRequest.ToolCount, firstRequest.ToolSchemaBytes, firstRequest.SystemChars)
 			}

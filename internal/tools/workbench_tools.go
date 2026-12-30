@@ -44,7 +44,7 @@ func NewWorkbenchTools(set *platformToolset, sessions *runtime.SessionManager) [
 			&listIdentitiesTool{BaseTool: newReadOnlyPlatformBase(toolListIdentities,
 				"List named authentication identities registered for the current task (secrets redacted).", map[string]any{"type": "object", "properties": map[string]any{}}), set: set},
 			&trafficSearchTool{BaseTool: newReadOnlyPlatformBase(toolTrafficSearch,
-				"Search recorded HTTP traffic (from http_request and tools routed through the egress proxy) by host, URL/path query, or limit.", trafficSearchSchema()), set: set},
+				"Search recorded HTTP traffic (from http_request/raw_http_request/browser and plain-HTTP proxy captures; HTTPS CONNECT/SOCKS tunnels are not captured) by host, URL/path query, or limit; pass traffic_id to read one recorded exchange's headers and request/response bodies in detail.", trafficSearchSchema()), set: set},
 			&trafficReplayMatrixTool{BaseTool: newPlatformBase(toolTrafficReplayMatrix,
 				"Replay a baseline HTTP request (by traffic_id or explicit method+url) across multiple registered identity roles (plus 'unauth') and compute a structural status/length/JSON-key comparison matrix to verify IDOR / broken access control.", trafficReplayMatrixSchema()), set: set},
 			newRunOracleTool(set),
@@ -89,10 +89,14 @@ func trafficSearchSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"host":   map[string]any{"type": "string", "description": "hostname or host:port; a bare hostname also matches records with an explicit port"},
-			"status": map[string]any{"type": "integer", "description": "optional HTTP status code filter (for example 200 or 403)"},
-			"query":  map[string]any{"type": "string", "description": "URL or path substring"},
-			"limit":  map[string]any{"type": "integer", "description": "default 20, max 50"},
+			"traffic_id": map[string]any{"type": "string", "description": "existing trf_... id to read one recorded exchange in detail (metadata, headers and request/response bodies)"},
+			"part":       map[string]any{"type": "string", "enum": []string{"both", "request", "response"}, "description": "detail mode: which side(s) to read (default both)"},
+			"offset":     map[string]any{"type": "integer", "description": "detail mode: rune offset into the selected body (with part=both it applies to both bodies); default 0"},
+			"host":       map[string]any{"type": "string", "description": "hostname or host:port; a bare hostname also matches records with an explicit port"},
+			"status":     map[string]any{"type": "integer", "description": "optional HTTP status code filter (for example 200 or 403)"},
+			"query":      map[string]any{"type": "string", "description": "URL or path substring"},
+			"limit":      map[string]any{"type": "integer", "description": "default 20, max 50"},
+			"max_chars":  map[string]any{"type": "integer", "description": "detail mode only: max characters returned for each body (default 12000, max 48000; capped at 20000 per side when part=both)"},
 		},
 	}
 }
@@ -208,7 +212,7 @@ func (t *upsertIdentityTool) Call(ctx context.Context, args json.RawMessage, too
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
 	}
-	taskID, err := t.set.resolveTask(in.TaskID)
+	taskID, err := resolveBoundedTask(t.set, in.TaskID)
 	if err != nil {
 		return nil, err
 	}
@@ -270,18 +274,31 @@ type trafficSearchTool struct {
 	set *platformToolset
 }
 
+const (
+	trafficDetailDefaultChars = 12000
+	trafficDetailMaxChars     = 48000
+	trafficDetailBothPerSide  = 20000
+)
+
 func (t *trafficSearchTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
 	var in struct {
-		TaskID string `json:"task_id"`
-		Host   string `json:"host"`
-		Status int    `json:"status"`
-		Query  string `json:"query"`
-		Limit  int    `json:"limit"`
+		TaskID    string `json:"task_id"`
+		TrafficID string `json:"traffic_id"`
+		Part      string `json:"part"`
+		Offset    int    `json:"offset"`
+		Host      string `json:"host"`
+		Status    int    `json:"status"`
+		Query     string `json:"query"`
+		Limit     int    `json:"limit"`
+		MaxChars  int    `json:"max_chars"`
 	}
 	_ = json.Unmarshal(args, &in)
-	taskID, err := t.set.resolveTask(in.TaskID)
+	taskID, err := resolveBoundedTask(t.set, in.TaskID)
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(in.TrafficID) != "" {
+		return t.readDetail(ctx, taskID, strings.TrimSpace(in.TrafficID), in.Part, in.Offset, in.MaxChars, toolCtx)
 	}
 	if in.Limit <= 0 || in.Limit > 50 {
 		in.Limit = 20
@@ -306,6 +323,128 @@ func (t *trafficSearchTool) Call(ctx context.Context, args json.RawMessage, tool
 			r.ID, r.Method, r.URL, r.StatusCode, len(r.ResponseBody), r.DurationMS, r.Source)
 	}
 	return &types.ToolResult{Output: strings.TrimRight(b.String(), "\n"), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
+}
+
+// resolveBoundedTask prevents a task-bound session from escaping its
+// engagement by passing another task_id as a hidden tool field. Tools that
+// accept task_id must call this instead of resolveTask directly.
+func resolveBoundedTask(set *platformToolset, inputTaskID string) (string, error) {
+	if set == nil {
+		return "", fmt.Errorf("workspace is not available")
+	}
+	input := strings.TrimSpace(inputTaskID)
+	bound := strings.TrimSpace(set.boundTaskID)
+	if bound != "" && input != "" && input != bound {
+		return "", fmt.Errorf("task_id %q is outside this session's bound task %q", input, bound)
+	}
+	return set.resolveTask(input)
+}
+
+// readDetail returns one recorded exchange (headers plus clipped request and
+// response bodies) so an agent can inspect prior captured evidence without
+// re-sending the probe or guessing which artifact tool to load. The record must
+// belong to the active engagement; cross-task ids are rejected.
+func (t *trafficSearchTool) readDetail(ctx context.Context, taskID, trafficID, part string, offset, maxChars int, toolCtx *types.ToolContext) (*types.ToolResult, error) {
+	store := t.set.service.Store()
+	tr, err := store.GetTraffic(ctx, trafficID)
+	if err != nil {
+		return nil, fmt.Errorf("load traffic %s: %w", trafficID, err)
+	}
+	if tr.TaskID != taskID {
+		return nil, fmt.Errorf("traffic record %s is not part of the active engagement", trafficID)
+	}
+	part = strings.ToLower(strings.TrimSpace(part))
+	if part == "" {
+		part = "both"
+	}
+	if part != "both" && part != "request" && part != "response" {
+		return nil, fmt.Errorf("part must be one of both, request or response")
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if maxChars <= 0 {
+		maxChars = trafficDetailDefaultChars
+	}
+	if maxChars > trafficDetailMaxChars {
+		maxChars = trafficDetailMaxChars
+	}
+	if part == "both" && maxChars > trafficDetailBothPerSide {
+		maxChars = trafficDetailBothPerSide
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Traffic %s\n", tr.ID)
+	fmt.Fprintf(&b, "Method: %s\nURL: %s\nHost: %s\nStatus: %d\nDuration: %dms\nSource: %s\n",
+		tr.Method, tr.URL, tr.Host, tr.StatusCode, tr.DurationMS, tr.Source)
+	if tr.IdentityRole != "" {
+		fmt.Fprintf(&b, "Identity role: %s\n", tr.IdentityRole)
+	}
+	if tr.RuntimeID != "" {
+		fmt.Fprintf(&b, "Runtime: %s\n", tr.RuntimeID)
+	}
+	if tr.ProxyProfile != "" {
+		fmt.Fprintf(&b, "Proxy profile: %s\n", tr.ProxyProfile)
+	}
+	fmt.Fprintf(&b, "Captured: %s\n", tr.CreatedAt.Format(time.RFC3339))
+	if part != "response" {
+		b.WriteString("\nRequest headers:\n")
+		writeTrafficHeaders(&b, tr.RequestHeaders)
+		b.WriteString("\n\nRequest body:")
+		writeTrafficBody(&b, tr.RequestBody, tr.RequestBlobRef, tr.IsBinary, offset, maxChars, tr.ID, "request")
+	}
+	if part != "request" {
+		b.WriteString("\n\nResponse headers:\n")
+		writeTrafficHeaders(&b, tr.ResponseHeaders)
+		b.WriteString("\n\nResponse body:")
+		writeTrafficBody(&b, tr.ResponseBody, tr.ResponseBlobRef, tr.IsBinary, offset, maxChars, tr.ID, "response")
+	}
+	fmt.Fprintf(&b, "\n\nEvidence: bind this recorded exchange with record_evidence traffic_id=%s or report_finding evidence_ids=[\"%s\"].", tr.ID, tr.ID)
+	return &types.ToolResult{Output: strings.TrimRight(b.String(), "\n"), ToolUseID: toolUseIDFromContext(toolCtx)}, nil
+}
+
+func writeTrafficHeaders(b *strings.Builder, headers string) {
+	if h := strings.TrimSpace(headers); h != "" {
+		b.WriteString(h)
+	} else {
+		b.WriteString("(none)")
+	}
+}
+
+// writeTrafficBody renders a bounded rune slice from offset and states the
+// exact next offset so callers can page through large captured bodies instead
+// of guessing whether a larger max_chars will ever fit.
+func writeTrafficBody(b *strings.Builder, body, blobRef string, binary bool, offset, maxChars int, trafficID, side string) {
+	if blobRef != "" {
+		fmt.Fprintf(b, " (%d bytes, blob %s)\n", len(body), blobRef)
+	} else {
+		fmt.Fprintf(b, " (%d bytes)\n", len(body))
+	}
+	if binary {
+		b.WriteString("(binary body not rendered)\n")
+		return
+	}
+	if body == "" {
+		b.WriteString("(empty)\n")
+		return
+	}
+	runes := []rune(body)
+	total := len(runes)
+	if offset > total {
+		offset = total
+	}
+	end := offset + maxChars
+	truncated := false
+	if end < total {
+		truncated = true
+	} else {
+		end = total
+	}
+	b.WriteString(string(runes[offset:end]))
+	b.WriteString("\n")
+	if truncated {
+		fmt.Fprintf(b, "(showing chars %d-%d of %d; next traffic_search traffic_id=%s part=%s offset=%d max_chars=%d)\n",
+			offset, end, total, trafficID, side, end, maxChars)
+	}
 }
 
 type trafficReplayMatrixTool struct {
@@ -344,7 +483,7 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 	if len(in.Roles) == 0 {
 		return nil, fmt.Errorf("roles must contain at least one identity name (e.g. ['admin', 'user_a', 'unauth'])")
 	}
-	taskID, err := t.set.resolveTask(in.TaskID)
+	taskID, err := resolveBoundedTask(t.set, in.TaskID)
 	if err != nil {
 		return nil, err
 	}
@@ -366,6 +505,9 @@ func (t *trafficReplayMatrixTool) Call(ctx context.Context, args json.RawMessage
 		base, gerr := t.set.service.Store().GetTraffic(ctx, in.TrafficID)
 		if gerr != nil {
 			return nil, fmt.Errorf("load baseline traffic %s: %w", in.TrafficID, gerr)
+		}
+		if base.TaskID != taskID {
+			return nil, fmt.Errorf("baseline traffic %s is not part of the active engagement", in.TrafficID)
 		}
 		if method == "" {
 			method = base.Method
@@ -1006,6 +1148,19 @@ func (t *readArtifactSliceTool) Call(ctx context.Context, args json.RawMessage, 
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
+	}
+	// Artifacts carry the engagement that produced them. Never let a task-bound
+	// session (or an unbound session) read another engagement's cold output by
+	// guessing or reusing an art_ id.
+	art, err := t.set.service.Store().GetArtifact(ctx, in.ArtifactID)
+	if err != nil {
+		return nil, err
+	}
+	if art.TaskID != "" {
+		taskID, terr := t.set.resolveTask("")
+		if terr != nil || taskID != art.TaskID {
+			return nil, fmt.Errorf("artifact %s is not part of the active engagement", in.ArtifactID)
+		}
 	}
 	slice, art, err := t.set.service.Store().ReadArtifactSlice(ctx, in.ArtifactID, in.Offset, in.MaxBytes)
 	if err != nil {

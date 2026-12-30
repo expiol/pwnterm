@@ -41,7 +41,7 @@ func TestResolveProfileAndL1RoESection(t *testing.T) {
 		Cwd:   "/tmp/eval",
 		Style: StyleRelaxed,
 	})
-	if len(base) >= 10200 {
-		t.Fatalf("unbound base system prompt len = %d, must remain < 10200 chars for footprint gate", len(base))
+	if len(base) >= 10800 {
+		t.Fatalf("unbound base system prompt len = %d, must remain < 10800 chars for footprint gate", len(base))
 	}
 }

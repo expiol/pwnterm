@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [Unreleased]
+
+### Added
+
+- `traffic_search` detail mode (`traffic_id`, `part`, `offset`, `max_chars`) to reread one recorded exchange's headers and request/response bodies, hydrate cold blobs, page through large bodies and bind the traffic id as evidence.
+- ToolSearch now reports already-loaded strong matches separately from newly loaded tools.
+- Trace-driven prompt rules: bounded-pass close-out with no-finding summaries, WAF rule-isolation timebox plus `request_mutator` `waf_bypass` / tradecraft WAF reference guidance, proof ledger/evidence timing, read-only batching, and Skill switching.
+
+### Changed
+
+- DeepSeek thinking endpoints stop replaying historical chain-of-thought by default; historical tool-call turns keep an empty `reasoning_content` protocol field. `PWNTERM_REPLAY_HISTORY_REASONING=1` restores the old behavior.
+- Reasoning-only `max_tokens` truncation now prompts for an immediate tool action or concise final answer instead of "continue where you left off".
+- Bash/prompt/situation-board wording now states that HTTPS CONNECT/SOCKS tunnels are scope-checked but not captured in task traffic; evidence-bearing probes should use the native HTTP tools.
+- Task-bound tool isolation tightened for traffic search, identity upsert, replay matrix baselines and cold artifact slices.
+- Runtime CLI errors no longer print the full Cobra usage block; flag parsing errors still do.
+- Prompt footprint gates raised for the trace-driven rules (base 9000→10800; eval/recon system 11500→13500); tool-count/schema gates unchanged.
+
+### Fixed
+
+- Recorded traffic bodies can be read without re-sending probes; hidden `task_id` overrides cannot escape the bound engagement; cross-engagement traffic baselines and artifacts are rejected.
+- `analyze_trace.py` treats missing cache metrics on full misses as 0% and reports reasoning token ratios.
+
+See [docs/TRACE-DRIVEN-HARNESS-FIXES.md](docs/TRACE-DRIVEN-HARNESS-FIXES.md) for baseline/post-fix trace evidence.
+
 ## [3.12.0] - 2026-12-30
 
 ### Added

@@ -60,7 +60,7 @@ func RenderSituationBoard(in SituationInput) string {
 		fmt.Fprintf(&b, "- STRICT OUT-OF-SCOPE (Excluded): %s\n", strings.Join(in.ExcludeScope, ", "))
 	}
 	if in.EgressProxy != "" {
-		fmt.Fprintf(&b, "- Enforcing Egress Gateway: %s (all subprocess HTTP/SOCKS traffic is scope-checked & recorded)\n", in.EgressProxy)
+		fmt.Fprintf(&b, "- Enforcing Egress Gateway: %s (subprocess HTTP/SOCKS traffic is scope-checked; only plain-HTTP proxy exchanges and native HTTP tools are recorded in traffic — HTTPS CONNECT/SOCKS tunnels are not captured)\n", in.EgressProxy)
 	}
 	if summary := strings.TrimSpace(in.ActiveRoESummary); summary != "" {
 		fmt.Fprintf(&b, "- Active RoE: %s\n", truncateSituationLine(summary, 240))

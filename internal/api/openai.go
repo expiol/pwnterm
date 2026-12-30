@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/expiol/pwnterm/internal/services"
@@ -497,8 +498,26 @@ func (p *OpenAIProvider) applyCompatibility(openAIReq *openAIChatRequest, req Me
 	} else if isDeepSeekThinkingEndpoint(p.baseURL, req.Model) {
 		empty := ""
 		for i := range openAIReq.Messages {
-			if openAIReq.Messages[i].Role == "assistant" && len(openAIReq.Messages[i].ToolCalls) > 0 && openAIReq.Messages[i].ReasoningContent == nil {
-				openAIReq.Messages[i].ReasoningContent = &empty
+			m := &openAIReq.Messages[i]
+			if m.Role != "assistant" {
+				continue
+			}
+			if replayHistoryReasoning() {
+				if len(m.ToolCalls) > 0 && m.ReasoningContent == nil {
+					m.ReasoningContent = &empty
+				}
+				continue
+			}
+			// DeepSeek-style thinking models only need the reasoning field
+			// present on historical tool-call turns; replaying the full chain of
+			// thought every turn made history ~50% of prompt tokens on long SRC
+			// runs and encouraged re-reading old arguments. Keep the protocol
+			// field empty instead, while retaining visible text + tool calls.
+			m.Reasoning = nil
+			if len(m.ToolCalls) > 0 {
+				m.ReasoningContent = &empty
+			} else {
+				m.ReasoningContent = nil
 			}
 		}
 	}
@@ -599,6 +618,17 @@ func isDeepSeekThinkingEndpoint(baseURL, model string) bool {
 	lowerURL := strings.ToLower(strings.TrimSpace(baseURL))
 	lowerModel := strings.ToLower(strings.TrimSpace(model))
 	return strings.Contains(lowerURL, "api.deepseek.com") || strings.HasPrefix(lowerModel, "deepseek-")
+}
+
+// replayHistoryReasoning restores the legacy behavior of sending prior
+// chain-of-thought back to DeepSeek-style endpoints. It is opt-in for
+// experiments that need the model to see explicit historical reasoning.
+func replayHistoryReasoning() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PWNTERM_REPLAY_HISTORY_REASONING"))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }
 
 // supportsStreamUsage reports whether the upstream is known to accept OpenAI's

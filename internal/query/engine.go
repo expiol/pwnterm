@@ -1090,9 +1090,17 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		// where it stopped. Limited to avoid infinite loops.
 		if response.StopReason == "max_tokens" && len(turnResult.ToolBlocks) == 0 && outputRecoveries < maxOutputRecoveries {
 			outputRecoveries++
+			recoveryText := "Your previous response was truncated by the output token limit. Continue exactly where you left off without repeating earlier content."
+			if strings.TrimSpace(assistantText(response)) == "" {
+				// Reasoning-only truncation (no visible text and no tool call)
+				// previously got "continue where you left off", which invited
+				// another 8k-token thinking turn. Force the next step to be an
+				// action or a concise final answer instead.
+				recoveryText = "Your previous response hit the output token limit during reasoning and produced no visible action. Stop reasoning now; immediately issue the next concrete tool call, or give the final answer concisely if the work is complete."
+			}
 			e.appendMessages(types.Message{
 				Role:    "user",
-				Content: mustMarshalJSON([]map[string]string{{"type": "text", "text": "Your previous response was truncated by the output token limit. Continue exactly where you left off without repeating earlier content."}}),
+				Content: mustMarshalJSON([]map[string]string{{"type": "text", "text": recoveryText}}),
 			})
 			output <- SDKMessage{
 				Type: "system",

@@ -466,6 +466,43 @@ func TestQueryEngineRecoversFromMaxTokensContinuation(t *testing.T) {
 	}
 }
 
+func TestQueryEngineReasoningOnlyMaxTokensRecoveryDemandsAction(t *testing.T) {
+	partial := &api.MessageResponse{
+		StopReason: "max_tokens",
+		Content:    []api.ContentBlock{{Type: "thinking", Thinking: "long internal reasoning only"}},
+	}
+	final := textResponse("done")
+	caller := &scriptedCaller{responses: []*api.MessageResponse{partial, final}}
+	engine := NewQueryEngine(QueryEngineConfig{Cwd: t.TempDir()})
+	engine.caller = caller
+	output := make(chan any, 32)
+	go func() {
+		defer close(output)
+		engine.executeQueryLoop(context.Background(), output)
+	}()
+	for range output {
+	}
+	if caller.calls != 2 {
+		t.Fatalf("model calls = %d, want 2", caller.calls)
+	}
+	foundActionDemand := false
+	for _, msg := range engine.mutableMessages {
+		content := string(msg.Content)
+		if msg.Role != "user" {
+			continue
+		}
+		if strings.Contains(content, "Stop reasoning now") && strings.Contains(content, "issue the next concrete tool call") {
+			foundActionDemand = true
+		}
+		if strings.Contains(content, "Continue exactly where you left off") {
+			t.Fatalf("reasoning-only truncation still invited more continuation reasoning: %s", content)
+		}
+	}
+	if !foundActionDemand {
+		t.Fatal("reasoning-only max_tokens recovery did not demand an action or final answer")
+	}
+}
+
 func TestQueryEngineStopsMaxTokensRecoveryAfterLimit(t *testing.T) {
 	truncated := func() *api.MessageResponse {
 		return &api.MessageResponse{

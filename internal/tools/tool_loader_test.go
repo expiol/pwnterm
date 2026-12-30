@@ -110,6 +110,45 @@ func TestToolLoaderKeepsResidentSetSmallAndLoadsOnDemand(t *testing.T) {
 	}
 }
 
+func TestToolSearchReportsStrongLoadedMatches(t *testing.T) {
+	all := []types.Tool{
+		stubLoaderTool("Bash", "run local commands"),
+		stubLoaderTool("traffic_search", "Search recorded HTTP traffic; pass traffic_id to read one exchange's request/response headers and bodies in detail"),
+		stubLoaderTool("read_artifact_slice", "Read a cold-stored raw tool output artifact slice by artifact id"),
+		stubLoaderTool("session_read", "Read output from a persistent PTY session"),
+	}
+	loader := NewToolLoader(map[string]bool{"Bash": true}, func() []types.Tool { return all })
+	if results, _ := loader.SearchAndLoad("traffic_search", 1); len(results) != 1 || results[0].Name != "traffic_search" {
+		t.Fatalf("preload traffic_search = %+v", results)
+	}
+	// A vague capability query still loads some weak deferred matches, but must
+	// also surface the already-loaded strong match so the agent can use it.
+	args, _ := json.Marshal(map[string]any{"query": "traffic detail body recorded request response read artifact slice"})
+	res, err := loader.SearchTool().Call(context.Background(), args, &types.ToolContext{ToolUseId: "search_loaded"}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("ToolSearch call: %v", err)
+	}
+	out := res.Output.(string)
+	for _, want := range []string{"Already loaded (strong matches", "traffic_search", "traffic_id"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("ToolSearch output missing already-loaded strong match %q:\n%s", want, out)
+		}
+	}
+	// When the only strong match is already loaded, do not answer with a
+	// misleading "no deferred tools matched" plus an unrelated deferred list.
+	loader2 := NewToolLoader(map[string]bool{"Bash": true}, func() []types.Tool { return all })
+	loader2.SearchAndLoad("traffic_search", 1)
+	args2, _ := json.Marshal(map[string]any{"query": "traffic detail body"})
+	res2, err := loader2.SearchTool().Call(context.Background(), args2, &types.ToolContext{ToolUseId: "search_loaded_2"}, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("ToolSearch call 2: %v", err)
+	}
+	out2 := res2.Output.(string)
+	if strings.Contains(out2, "No deferred tools matched") {
+		t.Fatalf("loaded strong match should suppress no-match output:\n%s", out2)
+	}
+}
+
 func TestToolLoaderTurnOneInvariantAndV2Aliases(t *testing.T) {
 	all := []types.Tool{
 		stubLoaderTool("Bash", "run commands"),

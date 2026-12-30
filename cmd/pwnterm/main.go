@@ -215,6 +215,12 @@ func buildConfig() *cli.Config {
 }
 
 func runRoot(cmd *cobra.Command, args []string) error {
+	// Runtime errors (provider failure, interrupt, initialization) are printed
+	// once by main. Printing the full command help after every run failure is
+	// noise and was visible on interrupted SRC runs; flag/arg parse errors still
+	// surface usage because this runs only after Cobra has entered RunE.
+	cmd.SilenceUsage = true
+	cmd.SilenceErrors = true
 	promptText := strings.Join(args, " ")
 	cfg := buildConfig()
 
