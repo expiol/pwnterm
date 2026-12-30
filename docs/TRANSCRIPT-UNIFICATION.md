@@ -67,3 +67,11 @@ restored from recent main runs' `RunEvent` logs.
 
 This fixes the previous case where a Live CLI conversation could leave
 `runs.status=running` forever.
+
+## Live verification
+
+On the self-hosted server, after restarting with v3.11.2, the local Live CLI
+snapshot rebuilt 16 transcript entries from PWN-46's `RunEvent` log (including
+the earlier configuration questions), and `pwnterm runs show
+run_fe701e130c05` rendered the same transcript. A new headless prompt produced a
+separate durable run that finalized as `partial` instead of staying `running`.
