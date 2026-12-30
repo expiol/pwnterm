@@ -72,11 +72,28 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
 - Combined `basic,file,progressive,bola,waf` run passed in 100.8 s.
 - WAF lab E2E and the v22 traffic-hint E2E passed.
 
+### v3.12.0 release verification
+
+- `go test ./... -count=1`: passing; `go vet ./...`: clean;
+  `golangci-lint run ./cmd/... ./internal/...`: 0 issues.
+- Web UI: typecheck, **169** unit tests and production build passing.
+- `pwnterm-eval` non-live on the v3.12.0 binary: **29 passed, 3 deselected**.
+- Release workflow run `52740597387` (`v3.12.0`): success — test, race, lint and
+  Web gates, all platform binaries, GitHub release, npm and Homebrew tap.
+- Live `/remote` verification through ego-browser: Run Console context bar,
+  engagement switch confirmation, session list/new/switch, run history and
+  transcript viewer, run-grouped live stream, and a Web prompt round-trip
+  (`run_cf41e1b9a6a5`, `run_fd680dc0842d`).
+- Live CLI `--continue` on PWN-46: exit 0 and a new durable run
+  (`run_6b4fe8de71d4`) in `ses_legacy_run_fe701e130c05`.
+- Server migration: schema v23, 55 legacy runs backfilled into 55
+  `ses_legacy_<runID>` conversations, all 58 runs linked to a session.
+
 ## Current server state
 
-- Release `v3.11.2` published: GitHub release, cross-platform binaries, Web UI bundle,
+- Release `v3.12.0` published: GitHub release, cross-platform binaries, Web UI bundle,
   npm package and Homebrew formula; server runs the official linux-amd64 asset.
-- `pwnterm` binary: `3.11.2`, `sha256 98836ba07a4d949a9816207fee53cb4a6e8774a319ce2ab71e6356b05790647c`; Web bundle `3.11.2`, `sha256 7d6b6e2e7f4b5c1856aef541afcc91dc4e6342e9704330c129e5ab9bbe5b1cb4`.
+- `pwnterm` binary: `3.12.0`, `sha256 ae3013fd3ef39dfda5746d3679585abce3055f28fb451bba4f398fe793651668`; Web bundle `3.12.0`, `sha256 d4c54b7bf61e26543aa64a3284be4d18909bb105e8d18ab4acaacd0f47e0f243`.
 - `/remote` daemon listens on `*:8787` with the original TLS certificate fingerprint.
 - `pwnterm-daemon`, `pwnterm-safety-watchdog`, `pwnterm-artex-labnet`: active.
 - `/remote` sessions survive daemon restarts via a persisted cookie secret;

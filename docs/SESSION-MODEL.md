@@ -97,6 +97,27 @@ finalize their run; interactive `/resume` folds RunEvent history.
 - Evidence rows are not rewritten; existing provenance stays intact.
 - Orphaned `running` runs with no active lease are reconciled as `interrupted`
   at daemon startup.
+- The server migration (schema v23) backfilled 55 legacy runs into 55
+  `ses_legacy_<runID>` conversations; all 58 runs now carry a session id.
+
+## Verification (v3.12.0)
+
+- Release: tag `v3.12.0` (commit `338e333`), workflow run `52740597387` green;
+  GitHub release, npm `pwnterm@3.12.0` and Homebrew formula published.
+- Official server assets: linux-amd64
+  `sha256 ae3013fd3ef39dfda5746d3679585abce3055f28fb451bba4f398fe793651668`,
+  Web UI bundle
+  `sha256 d4c54b7bf61e26543aa64a3284be4d18909bb105e8d18ab4acaacd0f47e0f243`.
+- Web `/remote` (ego-browser): engagement switch confirmation, session
+  list/new/switch, session-switch transcript refresh, run history/transcript,
+  run-grouped live stream and a prompt round-trip were exercised live.
+- CLI: `--session`, `--continue`, `--fork`, `/sessions`, `/session` and
+  `/engagement` covered by tests; `--continue` was also run live on PWN-46.
+- Regression fixes found during live testing: conversation `updated_at` is
+  touched when a run is created; empty conversations no longer fall back to
+  unrelated runs; headless turns refresh the live transcript from RunEvent;
+  `GET /api/v1/runs?task_id=PWN-N` resolves issue keys; orphaned running runs
+  are reconciled at daemon startup.
 
 ## Remaining work
 
