@@ -30,11 +30,13 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 ### Fixed
 
 - `run_oracle` URL binding now decodes percent-encoded RFC 3986 unreserved characters before path normalization, so a WAF-bypass finding on `/%66lag` can be verified against its literal `/flag` control without relaxing `%2F`/reserved-path semantics.
+- `unauth-exposure` accepts `flag` as a literal sensitive JSON marker for CTF/lab flag retrieval, in addition to password/hash/secret/token/email and the existing markers.
 - Candidate `report_finding` output now names the next verification step: bind real traffic evidence first, then run a deterministic oracle or operator verification; it also lists missing quote/control evidence for high/critical authz/authn claims.
 - A positive deterministic oracle now links its new evidence to criteria already bound to the finding's supporting evidence and promotes partial/unmet criteria to verified, so GoalGate can open instead of staying blocked after the finding is verified.
 - `goal_met` and run finalization now honor `EvaluateGoalGate` even when a task has zero criteria: without trusted-verified evidence the run is `partial` and `goal_met` is refused; with trusted-verified evidence it still completes as `verified`.
 - `manage_criteria action=set_objective` preflights all criteria before writing, preventing a rejected criterion from leaving a partial objective/criteria update behind.
 - A `completed`/`in_review` milestone comment now warns when it did not generate a report or move the board, and points to `configure_engagement action=report` or an explicit `board_status`.
+- Agent-facing `configure_engagement board_status=done` is now blocked by GoalGate while required criteria or trusted evidence are missing, closing the direct board-done bypass seen in a live lab trace.
 
 ## [3.10.0] - 2026-12-30
 

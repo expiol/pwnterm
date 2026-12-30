@@ -406,6 +406,18 @@ func fallbackConfigureEngagement(ctx context.Context, set *platformToolset, req 
 			upd.Name = &n
 		}
 		if req.BoardStatus != "" {
+			if strings.EqualFold(strings.TrimSpace(req.BoardStatus), platform.BoardDone) {
+				if gate, gerr := store.EvaluateGoalGate(ctx, tk.ID); gerr == nil && !gate.Allowed {
+					reasons := append([]string(nil), gate.Blockers...)
+					if len(gate.Remaining) > 0 {
+						for _, c := range gate.Remaining {
+							reasons = append(reasons, fmt.Sprintf("[%s] %s: %s", c.Status, c.ID, c.Statement))
+						}
+					}
+					return "", fmt.Errorf("board_status=done blocked by GoalGate (%d/%d required verified; recommended=%s): %s; complete trusted verification/criteria first, or use board_status=in_review / action=report for review",
+						gate.VerifiedRequired, gate.TotalRequired, gate.RecommendedStatus, strings.Join(reasons, "; "))
+				}
+			}
 			bs := req.BoardStatus
 			upd.BoardStatus = &bs
 		}

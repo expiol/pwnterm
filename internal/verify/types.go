@@ -290,7 +290,7 @@ func WithAllowWriteMethods() Option {
 
 var (
 	nonceRE        = regexp.MustCompile(`^[0-9a-f]{16}$`)
-	sensitiveKeyRE = regexp.MustCompile(`(?i)(password|passwd|hash|secret|token|email|ssn|bank|card|phone|address)`)
+	sensitiveKeyRE = regexp.MustCompile(`(?i)(password|passwd|hash|secret|token|email|ssn|bank|card|phone|address|flag)`)
 	allowedMethods = map[string]bool{http.MethodGet: true, http.MethodHead: true, http.MethodOptions: true}
 	// writeMethods are accepted only by proof replay, and only with an
 	// explicit operator confirmation (--confirm-writes, runs forced to 1).
@@ -909,7 +909,7 @@ func validateUnauthExposureInput(in *Input) error {
 		}
 	}
 	if !sensitive {
-		return fmt.Errorf("sensitive_markers must contain at least one literal JSON key matching the built-in sensitive pattern (password|hash|secret|token|email|ssn|bank|card|phone|address); generic labels like service/status are rejected")
+		return fmt.Errorf("sensitive_markers must contain at least one literal JSON key matching the built-in sensitive pattern (password|hash|secret|token|email|ssn|bank|card|phone|address|flag); generic labels like service/status are rejected")
 	}
 	return nil
 }

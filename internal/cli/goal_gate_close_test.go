@@ -260,3 +260,34 @@ func TestCommentNonDeliverableMilestoneDoesNotWarn(t *testing.T) {
 		t.Fatalf("non-deliverable milestone should not warn: %s", out)
 	}
 }
+
+// The interactive CLI controller must not let an agent set board_status=done
+// while GoalGate is blocked (PWN-44 live trace: task done, run partial).
+func TestConfigureEngagementBoardDoneRequiresGoalGate(t *testing.T) {
+	app := newGoalGateCLIApp(t)
+	ctx := context.Background()
+	task, err := app.platform.Store().CreateTask(ctx, platform.CreateTaskInput{Goal: "cli board done gate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inProgress := platform.BoardInProgress
+	if _, err := app.platform.Store().UpdateTask(ctx, task.ID, platform.UpdateTaskInput{BoardStatus: &inProgress}); err != nil {
+		t.Fatalf("UpdateTask: %v", err)
+	}
+	if err := app.bindTask(task.ID); err != nil {
+		t.Fatalf("bindTask: %v", err)
+	}
+	_, err = app.ConfigureEngagement(ctx, tools.EngagementConfigRequest{
+		Action: "start_or_update", TaskID: task.ID, BoardStatus: platform.BoardDone,
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "GoalGate") {
+		t.Fatalf("board_status=done without trusted evidence must be blocked, got %v", err)
+	}
+	updated, err := app.platform.Store().GetTask(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.BoardStatus != platform.BoardInProgress {
+		t.Fatalf("blocked board_status=done must not change the board, got %q", updated.BoardStatus)
+	}
+}

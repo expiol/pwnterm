@@ -76,3 +76,35 @@ func TestFallbackCommentMilestoneWarnsBoardNotMoved(t *testing.T) {
 		t.Fatalf("explicit board_status not applied: %q", updated.BoardStatus)
 	}
 }
+
+// The agent-facing fallback must not let board_status=done bypass GoalGate.
+func TestFallbackBoardDoneRequiresGoalGate(t *testing.T) {
+	ctx := context.Background()
+	service := newPlatformTestStore(t)
+	task, err := service.Store().CreateTask(ctx, platform.CreateTaskInput{Goal: "board done gate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inProgress := platform.BoardInProgress
+	if _, err := service.Store().UpdateTask(ctx, task.ID, platform.UpdateTaskInput{BoardStatus: &inProgress}); err != nil {
+		t.Fatalf("UpdateTask: %v", err)
+	}
+	set := &platformToolset{service: service, sessionID: "sess_done_gate", boundTaskID: task.ID}
+	tool := NewConfigureEngagementTool(nil, set)
+	if tool == nil {
+		t.Fatal("NewConfigureEngagementTool fallback returned nil")
+	}
+	_, err = invokeV2Tool(t, tool, map[string]any{
+		"action": "start_or_update", "board_status": platform.BoardDone,
+	})
+	if err == nil || !strings.Contains(err.Error(), "GoalGate") {
+		t.Fatalf("board_status=done without trusted evidence must be blocked, got %v", err)
+	}
+	updated, err := service.Store().GetTask(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.BoardStatus != platform.BoardInProgress {
+		t.Fatalf("blocked board_status=done must not change the board, got %q", updated.BoardStatus)
+	}
+}

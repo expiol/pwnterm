@@ -625,6 +625,11 @@ func TestInputValidation(t *testing.T) {
 	if _, err := unauthBase.Normalize(); err != nil {
 		t.Fatalf("valid unauth-exposure input should normalize: %v", err)
 	}
+	flagBase := unauthBase
+	flagBase.SensitiveMarkers = []string{"flag"}
+	if _, err := flagBase.Normalize(); err != nil {
+		t.Fatalf("flag is a valid CTF/lab sensitive marker: %v", err)
+	}
 	badMarkers := []struct {
 		name    string
 		markers []string

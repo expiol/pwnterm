@@ -83,7 +83,7 @@ func runOracleSchema() map[string]any {
 			"attacker_subject": map[string]any{"type": "string", "description": "bola-diff: attacker identity that owner_field must not equal (defaults to roles.attacker)"},
 			"volatile_fields":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "bola-diff: JSON dot paths of volatile SCALAR metadata to strip before canonical body hashing. Only allowlisted timestamp/request-id/trace-id/nonce/duration leaf fields are stripped; business payload fields (data, bankLast4, ...), objects/arrays and owner_field are never stripped and force insufficient"},
 			"sensitive_markers": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
-				"description": "unauth-exposure: 1..8 literal sensitive JSON keys that must be present in the unauth response (at least one must match password|hash|secret|token|email|ssn|bank|card|phone|address; service/status are rejected)"},
+				"description": "unauth-exposure: 1..8 literal sensitive JSON keys that must be present in the unauth response (at least one must match password|hash|secret|token|email|ssn|bank|card|phone|address|flag; service/status are rejected)"},
 			"baseline_role":     map[string]any{"type": "string", "description": "unauth-exposure / boolean-diff / timing-diff: optional role identity for probes"},
 			"control_url":       map[string]any{"type": "string", "description": "auth-boundary: authenticated 2xx URL for restricted roles; timing-diff: baseline fast URL on the same endpoint"},
 			"false_url":         map[string]any{"type": "string", "description": "boolean-diff / timing-diff: false/baseline probe URL on the same scheme/host/path"},

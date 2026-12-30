@@ -512,6 +512,18 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		upd.Priority = req.Priority
 	}
 	if bs := strings.TrimSpace(req.BoardStatus); bs != "" {
+		if strings.EqualFold(bs, platform.BoardDone) {
+			if gate, gerr := store.EvaluateGoalGate(ctx, existing.ID); gerr == nil && !gate.Allowed {
+				reasons := append([]string(nil), gate.Blockers...)
+				if len(gate.Remaining) > 0 {
+					for _, c := range gate.Remaining {
+						reasons = append(reasons, fmt.Sprintf("[%s] %s: %s", c.Status, c.ID, c.Statement))
+					}
+				}
+				return "", fmt.Errorf("board_status=done blocked by GoalGate (%d/%d required verified; recommended=%s): %s; complete trusted verification/criteria first, or use board_status=in_review / action=report for review",
+					gate.VerifiedRequired, gate.TotalRequired, gate.RecommendedStatus, strings.Join(reasons, "; "))
+			}
+		}
 		upd.BoardStatus = &bs
 		notes = append(notes, "board_status -> "+bs)
 	}

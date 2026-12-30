@@ -26,6 +26,11 @@ WAF-bypass run.
 6. **Candidate output lacked a concrete next step.** The model saw the reason
    and traffic hints, but not an explicit "bind real evidence, then run an
    oracle" instruction.
+7. **Live re-run found two more gaps.** The agent called `run_oracle
+   unauth-exposure` with `flag` as the sensitive marker and was rejected by the
+   marker pattern; it then set `board_status=done` directly through
+   `configure_engagement`, producing a done task with a partial run and a
+   candidate finding.
 
 ## What v3.11.0 changes
 
@@ -45,6 +50,9 @@ WAF-bypass run.
 - **Closure warning:** a completed/in_review milestone comment warns when the
   board did not move and no report was generated, and points to
   `configure_engagement action=report`.
+- **Flag marker + board-done gate:** `unauth-exposure` accepts `flag` as a
+  literal sensitive marker, and agent-facing `board_status=done` is refused
+  while GoalGate is blocked.
 
 ## Remaining follow-ups
 
