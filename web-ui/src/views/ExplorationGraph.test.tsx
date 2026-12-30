@@ -85,6 +85,28 @@ describe("ExplorationGraph view smoke", () => {
     expect(html).not.toContain("exp-node");
   });
 
+  it("renders status filters and enables the lineage filter only for a valid focus node", () => {
+    const plain = renderToStaticMarkup(<ExplorationGraph taskRef="PWN-1" />);
+    expect(plain).toContain("探索状态");
+    expect(plain).toContain("隐藏已排除分支");
+    expect(plain).toContain("仅当前 finding 谱系");
+    // No deep-link focus: the lineage filter is visible but disabled.
+    expect(plain).toMatch(/disabled=""[^>]*>仅当前 finding 谱系<\/button>/);
+
+    const focused = renderToStaticMarkup(<ExplorationGraph taskRef="PWN-1" focusNodeId="finding:1" />);
+    // The lineage button is enabled and advertises the lineage size (4 nodes here).
+    expect(focused).toContain('仅当前 finding 谱系<span class="exp-kind-count mono">4</span>');
+    expect(focused).not.toMatch(/disabled=""[^>]*>仅当前 finding 谱系/);
+  });
+
+  it("ignores an unknown focus node and still renders the full graph", () => {
+    const html = renderToStaticMarkup(<ExplorationGraph taskRef="PWN-1" focusNodeId="finding:missing" />);
+    expect(html).toContain("Map the API surface");
+    expect(html).toContain("IDOR on /orders");
+    expect(html).toContain("Try the legacy export route");
+    expect(html).toMatch(/disabled=""[^>]*>仅当前 finding 谱系<\/button>/);
+  });
+
   it("renders the loading and error states", () => {
     mocks.data = null;
     mocks.loading = true;

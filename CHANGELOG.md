@@ -23,6 +23,9 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 - `GET /api/v1/exploration?task_id=...`, `GET /api/v1/tasks/<ref>/exploration` and `pwnterm task exploration <ref>` expose the read-only exploration projection.
 - The topology page adds an "Exploration graph" lens with layered layout, search, kind filters, relation legend, spotlight, node/edge inspector, evidence packets and asset/finding references; the existing attack topology remains the default.
 - The issue activity tab now shows a compact task pulse (coverage, hypothesis/finding counts, pending approvals and jump links); the issue drawer and attack-tree tab link directly to the task's exploration graph.
+- Finding detail can open the exploration lens focused on one finding, with "hide excluded" and "current finding lineage" filters.
+- `propose_hypothesis` now rejects exact duplicates of active hypotheses with an actionable existing-ID message; the task detail API exposes derived hypothesis readiness/blockers/dependsOn and a read-only `goalGate`.
+- The task drawer now shows acceptance criteria, goal-gate blockers, ready/blocked hypotheses and top untested assets.
 
 ## [3.10.0] - 2026-12-30
 

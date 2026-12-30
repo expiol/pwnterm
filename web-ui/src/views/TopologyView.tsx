@@ -147,6 +147,9 @@ function clampScale(k: number): number {
 
 export function TopologyView({
   focusTaskKey,
+  focusNodeId,
+  focusRequestId,
+  onClearFocusNode,
   onClearFocusTask,
   onOpenConnect,
   initialLens = "attack",
@@ -154,6 +157,12 @@ export function TopologyView({
   onLensChange,
 }: {
   focusTaskKey?: string;
+  /** Optional deep-link node to focus in the exploration graph (for example `finding:<id>`). */
+  focusNodeId?: string;
+  /** Increments when the same focus node is re-opened so the graph can re-apply it. */
+  focusRequestId?: number;
+  /** Called when the user picks another task, clearing any stale focus node. */
+  onClearFocusNode?: () => void;
   onClearFocusTask?: () => void;
   onOpenConnect?: () => void;
   /** Initial lens when uncontrolled. Defaults to "attack" so existing callers are unchanged. */
@@ -512,6 +521,7 @@ export function TopologyView({
               onChange={(e) => {
                 setSelectedTaskRef(e.target.value);
                 clearFocus();
+                onClearFocusNode?.();
               }}
               aria-label={t("选择行动任务", "Select engagement")}
             >
@@ -988,6 +998,8 @@ export function TopologyView({
           key={selectedTaskRef || "__none__"}
           taskRef={selectedTaskRef}
           issueKeyFallback={selectedIssueKey}
+          focusNodeId={focusNodeId}
+          focusRequestId={focusRequestId}
         />
       )}
     </div>

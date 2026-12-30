@@ -72,4 +72,40 @@ describe("buildTaskPulse", () => {
     expect(pulse.coverage).toBeUndefined();
     expect(pulse.steps.map((s) => s.kind)).toEqual(["reportReady"]);
   });
+
+  it("separates blocked hypotheses and surfaces a closed goal gate", () => {
+    const pulse = buildTaskPulse(
+      detail({
+        hypotheses: [
+          { status: "pending", ready: true },
+          { status: "pending", ready: false, blockers: ["dependency hyp_1"] },
+        ] as TaskDetailResponse["hypotheses"],
+        goalGate: {
+          allowed: false,
+          recommendedStatus: "partial",
+          totalRequired: 2,
+          verifiedRequired: 1,
+          remaining: [{ id: "c1", statement: "prove impact", required: true, status: "unmet" }] as NonNullable<
+            TaskDetailResponse["goalGate"]
+          >["remaining"],
+          blockers: ["[c1] needs trusted proof"],
+        },
+      })
+    );
+    expect(pulse.hypotheses.pending).toBe(2);
+    expect(pulse.hypotheses.blocked).toBe(1);
+    expect(pulse.goalGate).toMatchObject({
+      allowed: false,
+      totalRequired: 2,
+      verifiedRequired: 1,
+      remaining: 1,
+    });
+    expect(pulse.steps.map((s) => s.kind)).toEqual([
+      "goalGate",
+      "blockedHypotheses",
+      "pendingHypotheses",
+    ]);
+    expect(pulse.steps.find((s) => s.kind === "blockedHypotheses")?.count).toBe(1);
+    expect(pulse.steps.find((s) => s.kind === "pendingHypotheses")?.count).toBe(1);
+  });
 });

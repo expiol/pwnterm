@@ -287,6 +287,132 @@ export function filterExploration(
   };
 }
 
+/** Node statuses that mark a branch as a resolved dead end or false lead. */
+export const EXPLORATION_EXCLUDED_STATUSES = [
+  "falsified",
+  "stalled",
+  "false_positive",
+  "duplicate",
+  "fixed",
+] as const;
+
+export type ExplorationExcludedStatus = (typeof EXPLORATION_EXCLUDED_STATUSES)[number];
+
+/**
+ * Lightweight exploration status filter:
+ * - "all": no status filtering.
+ * - "active": hide excluded branches (falsified / stalled / false_positive /
+ *   duplicate / fixed) and every edge attached to them. Surviving ancestors and
+ *   descendants stay, but no transitive shortcut edge is invented.
+ * - "lineage": keep only the focus node plus its ancestors and descendants.
+ *   Falls back to the full graph when the focus node is missing.
+ */
+export type ExplorationStatusFilter = "all" | "active" | "lineage";
+
+export interface ExplorationFilterOptions {
+  query?: string;
+  kind?: ExplorationKindFilter | string;
+  status?: ExplorationStatusFilter | string;
+  /** Deep-link focus node (for example `finding:<id>`); required for "lineage". */
+  focusNodeId?: string;
+}
+
+export interface ExplorationLineage {
+  /** True only when the focus node exists in the projection. */
+  active: boolean;
+  focusNodeId: string;
+  /** The focus node plus every ancestor and descendant. */
+  nodeIds: Set<string>;
+}
+
+/** Case-insensitive check for the statuses hidden by the "active" filter. */
+export function explorationIsExcludedStatus(status?: string): boolean {
+  const value = (status || "").trim().toLowerCase();
+  return (EXPLORATION_EXCLUDED_STATUSES as readonly string[]).includes(value);
+}
+
+function subsetExplorationProjection(
+  projection: ExplorationProjection,
+  nodeIds: Set<string>
+): ExplorationProjection {
+  return {
+    ...projection,
+    nodes: projection.nodes.filter((node) => nodeIds.has(node.id)),
+    // Only edges whose two endpoints survive are kept, so no dangling links appear.
+    edges: projection.edges.filter((edge) => nodeIds.has(edge.src) && nodeIds.has(edge.dst)),
+    anchors: projection.anchors.filter((anchor) => nodeIds.has(anchor.nodeId)),
+  };
+}
+
+/**
+ * Focus node plus all of its ancestors and descendants. Directed edges define
+ * ancestry (src -> dst means src precedes dst), matching the spotlight logic.
+ * Returns an inactive, empty lineage when the focus is empty or unknown.
+ */
+export function explorationLineage(
+  projection: ExplorationProjection,
+  focusNodeId?: string
+): ExplorationLineage {
+  const focus = (focusNodeId || "").trim();
+  const nodeIds = new Set<string>();
+  if (!focus || !projection.nodes.some((node) => node.id === focus)) {
+    return { active: false, focusNodeId: focus, nodeIds };
+  }
+
+  const incoming = new Map<string, string[]>();
+  const outgoing = new Map<string, string[]>();
+  for (const edge of projection.edges) {
+    const inList = incoming.get(edge.dst);
+    if (inList) inList.push(edge.src);
+    else incoming.set(edge.dst, [edge.src]);
+    const outList = outgoing.get(edge.src);
+    if (outList) outList.push(edge.dst);
+    else outgoing.set(edge.src, [edge.dst]);
+  }
+
+  const walk = (adjacency: Map<string, string[]>) => {
+    const queue = [focus];
+    const seen = new Set<string>([focus]);
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      nodeIds.add(current);
+      for (const next of adjacency.get(current) || []) {
+        if (seen.has(next)) continue;
+        seen.add(next);
+        queue.push(next);
+      }
+    }
+  };
+  walk(incoming);
+  walk(outgoing);
+  return { active: true, focusNodeId: focus, nodeIds };
+}
+
+/**
+ * Applies the exploration status filter, then free-text and node-kind filters.
+ * The status filter is evaluated against the full projection, so searching or
+ * narrowing kinds never changes which nodes count as ancestors/descendants.
+ * An unknown lineage focus degrades safely to the full graph (still narrowed by
+ * query/kind), and every stage keeps edges only when both endpoints survive.
+ */
+export function filterExplorationProjection(
+  projection: ExplorationProjection,
+  options: ExplorationFilterOptions = {}
+): ExplorationProjection {
+  const status = options.status || "all";
+  let base = projection;
+  if (status === "active") {
+    const visible = new Set(
+      projection.nodes.filter((node) => !explorationIsExcludedStatus(node.status)).map((node) => node.id)
+    );
+    base = subsetExplorationProjection(projection, visible);
+  } else if (status === "lineage") {
+    const lineage = explorationLineage(projection, options.focusNodeId);
+    if (lineage.active) base = subsetExplorationProjection(projection, lineage.nodeIds);
+  }
+  return filterExploration(base, options.query || "", options.kind || "all");
+}
+
 /** Stable identity for an edge (the projection intentionally carries no edge id). */
 export function explorationEdgeId(edge: ExplorationEdge): string {
   return `${edge.src}|${edge.relation}|${edge.dst}`;

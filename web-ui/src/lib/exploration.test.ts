@@ -1,18 +1,22 @@
 import { describe, expect, it } from "vitest";
 import type { ExplorationAnchor, ExplorationEdge, ExplorationNode, ExplorationProjection } from "../types";
 import {
+  EXPLORATION_EXCLUDED_STATUSES,
   computeExplorationLayout,
   computeExplorationSpotlight,
   explorationEdgeId,
   explorationEvidenceRefs,
   explorationFindingNode,
+  explorationIsExcludedStatus,
   explorationIssueKey,
+  explorationLineage,
   explorationLayoutDirection,
   explorationNodeAssetRefs,
   explorationNodeSummary,
   explorationPayloadRows,
   explorationStatusTone,
   filterExploration,
+  filterExplorationProjection,
   formatExplorationPayloadValue,
   normalizeExploration,
 } from "./exploration";
@@ -160,6 +164,117 @@ describe("filterExploration", () => {
     expect(none.nodes).toEqual([]);
     expect(none.edges).toEqual([]);
     expect(none.anchors).toEqual([]);
+  });
+});
+
+describe("exploration status and lineage filters", () => {
+  const p = projection(
+    [
+      node("goal:1", "goal", "Goal", { status: "in_progress" }),
+      node("intent:1", "intent", "Intent 1", { status: "verified" }),
+      node("intent:2", "intent", "Intent 2", { status: "falsified" }),
+      node("intent:3", "intent", "Intent 3", { status: "stalled" }),
+      node("fact:1", "fact", "Fact 1", { status: "verified" }),
+      node("fact:2", "fact", "Fact 2", { status: "FALSE_POSITIVE" }),
+      node("fact:3", "fact", "Fact 3", { status: "duplicate" }),
+      node("finding:1", "finding", "Finding 1", { status: "confirmed" }),
+      node("finding:2", "finding", "Finding 2", { status: "fixed" }),
+      node("hint:1", "hint", "Hint 1", { status: "stalled" }),
+    ],
+    [
+      edge("goal:1", "intent:1", "spawns"),
+      edge("goal:1", "intent:2", "spawns"),
+      edge("intent:1", "fact:1", "yields"),
+      edge("intent:2", "fact:2", "yields"),
+      edge("intent:1", "intent:3", "spawns"),
+      edge("intent:3", "fact:3", "yields"),
+      edge("fact:1", "finding:1", "proves"),
+      edge("fact:3", "finding:2", "proves"),
+      edge("fact:1", "hint:1", "yields"),
+    ],
+    [{ nodeId: "finding:2", assetId: "asset_1", assetType: "url" }]
+  );
+
+  it("recognizes the excluded statuses case-insensitively", () => {
+    for (const status of ["falsified", "stalled", "false_positive", "duplicate", "fixed", " FALSE_POSITIVE "]) {
+      expect(explorationIsExcludedStatus(status)).toBe(true);
+    }
+    for (const status of ["", undefined, "verified", "candidate", "confirmed", "in_progress"]) {
+      expect(explorationIsExcludedStatus(status)).toBe(false);
+    }
+    expect(EXPLORATION_EXCLUDED_STATUSES).toEqual([
+      "falsified",
+      "stalled",
+      "false_positive",
+      "duplicate",
+      "fixed",
+    ]);
+  });
+
+  it("hides excluded branches and their edges without dangling links", () => {
+    const active = filterExplorationProjection(p, { status: "active" });
+    expect(active.nodes.map((n) => n.id)).toEqual(["goal:1", "intent:1", "fact:1", "finding:1"]);
+    expect(active.edges.map(explorationEdgeId)).toEqual([
+      "goal:1|spawns|intent:1",
+      "intent:1|yields|fact:1",
+      "fact:1|proves|finding:1",
+    ]);
+    const ids = new Set(active.nodes.map((n) => n.id));
+    expect(active.edges.every((e) => ids.has(e.src) && ids.has(e.dst))).toBe(true);
+    expect(active.anchors).toEqual([]);
+    expect(active.nodes.some((n) => explorationIsExcludedStatus(n.status))).toBe(false);
+  });
+
+  it("computes the focus lineage (ancestors + descendants) and keeps only internal edges", () => {
+    const lineage = explorationLineage(p, "finding:1");
+    expect(lineage.active).toBe(true);
+    expect(Array.from(lineage.nodeIds).sort()).toEqual(["fact:1", "finding:1", "goal:1", "intent:1"]);
+
+    const only = filterExplorationProjection(p, { status: "lineage", focusNodeId: "finding:1" });
+    expect(only.nodes.map((n) => n.id)).toEqual(["goal:1", "intent:1", "fact:1", "finding:1"]);
+    expect(only.edges.map(explorationEdgeId)).toEqual([
+      "goal:1|spawns|intent:1",
+      "intent:1|yields|fact:1",
+      "fact:1|proves|finding:1",
+    ]);
+    const ids = new Set(only.nodes.map((n) => n.id));
+    expect(only.edges.every((e) => ids.has(e.src) && ids.has(e.dst))).toBe(true);
+
+    // A fact's lineage includes its ancestors, the finding it proves and the hint it yielded,
+    // but not its parent's other (sibling) branches.
+    const fact = explorationLineage(p, "fact:1");
+    expect(Array.from(fact.nodeIds).sort()).toEqual(["fact:1", "finding:1", "goal:1", "hint:1", "intent:1"]);
+  });
+
+  it("degrades safely when the focus node is missing or empty", () => {
+    for (const focus of ["", "finding:missing", undefined]) {
+      const lineage = explorationLineage(p, focus);
+      expect(lineage.active).toBe(false);
+      expect(lineage.nodeIds.size).toBe(0);
+      const full = filterExplorationProjection(p, { status: "lineage", focusNodeId: focus });
+      expect(full.nodes).toHaveLength(p.nodes.length);
+      expect(full.edges).toHaveLength(p.edges.length);
+    }
+    // Other status filters still apply when the focus is missing.
+    const active = filterExplorationProjection(p, { status: "active", focusNodeId: "finding:missing" });
+    expect(active.nodes).toHaveLength(4);
+  });
+
+  it("composes status filtering with search and kind filters", () => {
+    const searched = filterExplorationProjection(p, { status: "active", query: "fact", kind: "all" });
+    expect(searched.nodes.map((n) => n.id)).toEqual(["fact:1"]);
+    expect(searched.edges).toEqual([]);
+
+    const kind = filterExplorationProjection(p, {
+      status: "lineage",
+      focusNodeId: "finding:1",
+      kind: "intent",
+    });
+    expect(kind.nodes.map((n) => n.id)).toEqual(["intent:1"]);
+    expect(kind.edges).toEqual([]);
+
+    // "all" keeps the original projection reference when nothing else filters.
+    expect(filterExplorationProjection(p, { status: "all" })).toBe(p);
   });
 });
 

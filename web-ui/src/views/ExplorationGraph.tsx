@@ -9,18 +9,21 @@ import {
   explorationEdgeId,
   explorationEvidenceRefs,
   explorationFindingNode,
+  explorationIsExcludedStatus,
   explorationIssueKey,
+  explorationLineage,
   explorationNodeAssetRefs,
   explorationNodeSummary,
   explorationPayloadRows,
   explorationStatusTone,
-  filterExploration,
+  filterExplorationProjection,
   normalizeExploration,
   type ExplorationKindFilter,
   type ExplorationLayoutEdge,
   type ExplorationLayoutNode,
   type ExplorationSelection,
   type ExplorationSpotlight,
+  type ExplorationStatusFilter,
 } from "../lib/exploration";
 import { useListQuery, useWorkspace } from "../lib/workspace";
 import { GraphEvidencePanel } from "../components/GraphEvidencePanel";
@@ -214,9 +217,15 @@ function payloadFieldLabel(key: string, t: Translate): string {
 export function ExplorationGraph({
   taskRef,
   issueKeyFallback,
+  focusNodeId,
+  focusRequestId = 0,
 }: {
   taskRef: string;
   issueKeyFallback?: string;
+  /** Deep-link node to select and spotlight once the projection loads. */
+  focusNodeId?: string;
+  /** Increments when the same focus node is re-opened. */
+  focusRequestId?: number;
 }) {
   const { t, openIssue } = useWorkspace();
   const fleetOnly = !taskRef || taskRef === "__fleet__";
@@ -229,11 +238,28 @@ export function ExplorationGraph({
 
   const [query, setQuery] = useState("");
   const [kindFilter, setKindFilter] = useState<ExplorationKindFilter>("all");
+  const [statusFilter, setStatusFilter] = useState<ExplorationStatusFilter>("all");
   const [selection, setSelection] = useState<ExplorationSelection>(null);
 
+  const lineage = useMemo(
+    () =>
+      projection
+        ? explorationLineage(projection, focusNodeId)
+        : { active: false, focusNodeId: (focusNodeId || "").trim(), nodeIds: new Set<string>() },
+    [projection, focusNodeId]
+  );
+
   const filtered = useMemo(
-    () => (projection ? filterExploration(projection, query, kindFilter) : null),
-    [projection, query, kindFilter]
+    () =>
+      projection
+        ? filterExplorationProjection(projection, {
+            query,
+            kind: kindFilter,
+            status: statusFilter,
+            focusNodeId,
+          })
+        : null,
+    [projection, query, kindFilter, statusFilter, focusNodeId]
   );
   const layout = useMemo(() => (filtered ? computeExplorationLayout(filtered) : null), [filtered]);
   const spotlight = useMemo(
@@ -250,6 +276,45 @@ export function ExplorationGraph({
     for (const node of projection?.nodes || []) counts[node.kind] = (counts[node.kind] || 0) + 1;
     return counts;
   }, [projection]);
+  const excludedCount = useMemo(
+    () => (projection ? projection.nodes.filter((node) => explorationIsExcludedStatus(node.status)).length : 0),
+    [projection]
+  );
+  const focusNode = useMemo(
+    () =>
+      projection && lineage.active
+        ? projection.nodes.find((node) => node.id === lineage.focusNodeId)
+        : undefined,
+    [projection, lineage]
+  );
+
+  // Select the deep-link focus node once the projection is available. A missing
+  // node is ignored so the full graph still renders; the request id lets the same
+  // finding be re-opened after the user has selected something else.
+  const appliedFocusRef = useRef("");
+  useEffect(() => {
+    if (!projection) return;
+    if (!focusNodeId) {
+      // The caller dropped the deep-link focus (for example opened the plain
+      // exploration view); do not leave the old finding spotlighted.
+      if (appliedFocusRef.current) {
+        appliedFocusRef.current = "";
+        setSelection(null);
+      }
+      return;
+    }
+    const token = `${focusRequestId}:${focusNodeId}`;
+    if (appliedFocusRef.current === token) return;
+    if (!projection.nodes.some((node) => node.id === focusNodeId)) return;
+    appliedFocusRef.current = token;
+    setSelection({ kind: "node", id: focusNodeId });
+  }, [projection, focusNodeId, focusRequestId]);
+
+  // If the focus disappears (for example the user picked another task), fall
+  // back to the full graph instead of leaving an unavailable lineage filter on.
+  useEffect(() => {
+    if (statusFilter === "lineage" && !lineage.active) setStatusFilter("all");
+  }, [statusFilter, lineage.active]);
 
   const selectedNode = useMemo(
     () =>
@@ -600,6 +665,57 @@ export function ExplorationGraph({
           ))}
         </div>
 
+        <div
+          className="exp-status-filter"
+          role="group"
+          aria-label={t("探索状态筛选", "Exploration status filter")}
+        >
+          <span className="exp-strip-caption">{t("探索状态", "Exploration status")}</span>
+          <button
+            type="button"
+            className={cx("exp-kind-btn", "exp-status-btn", statusFilter === "all" && "active")}
+            aria-pressed={statusFilter === "all"}
+            onClick={() => setStatusFilter("all")}
+          >
+            {t("全部", "All")}
+          </button>
+          <button
+            type="button"
+            className={cx("exp-kind-btn", "exp-status-btn", statusFilter === "active" && "active")}
+            aria-pressed={statusFilter === "active"}
+            disabled={excludedCount === 0 && statusFilter !== "active"}
+            title={t(
+              "隐藏 falsified / stalled / false_positive / duplicate / fixed 节点及其直连关系；其余节点与连接保持不变",
+              "Hide falsified / stalled / false_positive / duplicate / fixed nodes and their direct links; all other nodes and links stay unchanged"
+            )}
+            onClick={() => setStatusFilter("active")}
+          >
+            {t("隐藏已排除分支", "Hide excluded")}
+            {excludedCount > 0 && <span className="exp-kind-count mono">{excludedCount}</span>}
+          </button>
+          <button
+            type="button"
+            className={cx("exp-kind-btn", "exp-status-btn", statusFilter === "lineage" && "active")}
+            aria-pressed={statusFilter === "lineage"}
+            disabled={!lineage.active && statusFilter !== "lineage"}
+            title={
+              lineage.active
+                ? t(
+                    "仅显示当前聚焦节点及其祖先/后代；关系只保留两端都在谱系内的连接",
+                    "Show only the focused node plus its ancestors and descendants; keep links whose endpoints are both in the lineage"
+                  )
+                : t(
+                    "从漏洞详情的“查看探索路径”打开探索图谱后可用",
+                    "Available after opening the graph from a finding's View exploration lineage"
+                  )
+            }
+            onClick={() => setStatusFilter("lineage")}
+          >
+            {t("仅当前 finding 谱系", "Current finding lineage")}
+            {lineage.active && <span className="exp-kind-count mono">{lineage.nodeIds.size}</span>}
+          </button>
+        </div>
+
         <div className="exp-rel-legend" role="group" aria-label={t("边关系图例", "Edge relation legend")}>
           <span className="exp-strip-caption">{t("关系", "Relations")}</span>
           {EXPLORATION_RELATIONS.map((relation) => {
@@ -617,7 +733,7 @@ export function ExplorationGraph({
         <span className="toolbar-spacer" />
 
         <span className="exp-result-count mono" aria-live="polite">
-          {query.trim() || kindFilter !== "all"
+          {query.trim() || kindFilter !== "all" || statusFilter !== "all"
             ? t(
                 `显示 ${filtered?.nodes.length ?? 0} / ${projection.nodes.length} 节点`,
                 `Showing ${filtered?.nodes.length ?? 0} of ${projection.nodes.length} nodes`
@@ -646,6 +762,27 @@ export function ExplorationGraph({
         />
       </div>
 
+      {statusFilter !== "all" && !emptyData && (statusFilter !== "lineage" || lineage.active) && (
+        <div className="exp-status-banner" role="status">
+          <Icon name="filter" size={13} />
+          <span className="exp-status-banner-text">
+            {statusFilter === "active"
+              ? t(
+                  `已隐藏 ${excludedCount} 个已排除节点（falsified / stalled / false_positive / duplicate / fixed）及与其直连的关系；其余节点与连接保持不变。`,
+                  `Hid ${excludedCount} excluded node(s) (falsified / stalled / false_positive / duplicate / fixed) and their direct links; all other nodes and links stay unchanged.`
+                )
+              : t(
+                  `仅显示「${focusNode?.title || lineage.focusNodeId}」及其祖先/后代；关系只保留两端都在谱系内的连接。`,
+                  `Showing “${focusNode?.title || lineage.focusNodeId}” plus its ancestors and descendants; only links with both endpoints in the lineage are kept.`
+                )}
+          </span>
+          <button type="button" className="btn btn-sm" onClick={() => setStatusFilter("all")}>
+            <Icon name="x" size={12} />
+            {t("清除状态筛选", "Clear status filter")}
+          </button>
+        </div>
+      )}
+
       {emptyData ? (
         <EmptyState
           icon="topology"
@@ -666,8 +803,8 @@ export function ExplorationGraph({
           icon="search"
           title={t("当前筛选下没有匹配的探索节点", "No exploration nodes match the active filter")}
           hint={t(
-            "尝试更短的关键词，或清除节点类型筛选。",
-            "Try a shorter query or clear the node-kind filter."
+            "尝试更短的关键词，或清除节点类型/状态筛选。",
+            "Try a shorter query or clear the node-kind/status filters."
           )}
           action={
             <button
@@ -676,6 +813,7 @@ export function ExplorationGraph({
               onClick={() => {
                 setQuery("");
                 setKindFilter("all");
+                setStatusFilter("all");
               }}
             >
               {t("清除搜索与筛选", "Clear search and filters")}

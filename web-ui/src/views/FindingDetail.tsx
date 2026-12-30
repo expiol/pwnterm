@@ -15,6 +15,7 @@ export function FindingDetail({
   issueKey,
   headingLevel = 2,
   inFold,
+  onViewLineage,
 }: {
   finding: Finding;
   evidence: Evidence[];
@@ -23,6 +24,8 @@ export function FindingDetail({
   headingLevel?: 2 | 3;
   /** Rendered inside a fold whose summary already shows severity and title. */
   inFold?: boolean;
+  /** Deep-link into the task's exploration graph, focused on this finding. */
+  onViewLineage?: (findingId: string) => void;
 }) {
   const { t, openIssue, artifactSlices, loadArtifactSlice } = useWorkspace();
   const H = headingLevel === 2 ? "h2" : "h3";
@@ -45,6 +48,23 @@ export function FindingDetail({
         {!inFold && <H className="finding-title">{f.title}</H>}
         {(f.url || f.target) && <div className="finding-target mono">{f.url || f.target}</div>}
       </div>
+
+      {issueKey && f.id && onViewLineage && (
+        <div className="finding-actions">
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => onViewLineage(f.id)}
+            title={t(
+              "在探索图谱中聚焦此漏洞的来源与下游发现",
+              "Focus this finding's ancestry and descendants in the exploration graph"
+            )}
+          >
+            <Icon name="branch" size={13} />
+            <span>{t("查看探索路径", "View exploration lineage")}</span>
+          </button>
+        </div>
+      )}
 
       {f.description && <Prose label={t("详情", "Description")} text={f.description} onIssueClick={openIssue} />}
       {f.impact && <Prose label={t("影响", "Impact")} text={f.impact} onIssueClick={openIssue} />}

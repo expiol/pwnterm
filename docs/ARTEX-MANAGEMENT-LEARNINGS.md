@@ -79,6 +79,17 @@ full agent platform.
   counts, pending approvals and jump links to the relevant tabs.
 - **Exploration entry points.** The issue drawer and attack-tree tab can open
   the task's exploration graph directly.
+- **Finding-level lineage and filters.** Finding detail now opens the
+  exploration lens focused on `finding:<id>`, with "hide excluded" and
+  "current finding lineage" filters.
+- **Hypothesis management closure.** `propose_hypothesis` rejects exact active
+  duplicates; the task detail API returns derived readiness/blockers/dependsOn
+  and a read-only `goalGate`; the task drawer shows criteria, blockers, ready
+  and blocked hypotheses.
+
+Per operator direction, PwnTerm keeps the default agent plus existing
+sub-agent rather than adding specialized role prompts or a role-prompt version
+library.
 
 ## 4. What was deliberately not copied
 
@@ -101,21 +112,17 @@ full agent platform.
 
 ## 5. Next priorities
 
-1. **Finding-level lineage.** Open the exploration lens focused on one finding
-   and show only its ancestor path; add "hide falsified/stalled" filtering.
-2. **Role prompt overlays with versioning.** Planner/worker/challenger overlays
-   with preview, diff, restore and run-level version recording; never allow
-   editing of L0 invariants.
-3. **Planner duplicate suppression and readiness visibility.** Normalized
-   duplicate checks for hypotheses, and UI for `depends_on` / ready / blocked
-   state (the prompt already mentions `depends_on`; the UI and tool surface
-   should align).
-4. **Criteria and negative-result observability.** Expose criteria and goal-gate
-   blockers in the task drawer; consider a structured `observation_scope` on
-   negative conclusions.
-5. **Wrap-up handoff.** A final write-back turn before a budget/turn stop, then
-   a read-only reporter/retester role built on the existing verification and
-   retest primitives.
+1. **Structured negative-result scope.** Criteria and goal-gate blockers are now
+   visible; the remaining gap is a queryable `observation_scope` on negative
+   conclusions so a 403 on one tuple cannot silently clear a whole surface.
+2. **Coverage frontier / untested surface UX.** The task drawer now shows the
+   top untested assets; the next step is a coverage-graph/frontier view with
+   waiver semantics, using PwnTerm's existing coverage authority.
+3. **Default-agent wrap-up handoff.** A final write-back turn before a
+   budget/turn stop, without introducing a specialized reporter/retester role.
+4. **Optional prompt versioning only if needed.** Per operator direction this is
+   not a current priority; if revisited, keep it as a role-level overlay with
+   preview/diff/rollback and non-editable L0 invariants.
 
 ## 6. Evidence
 

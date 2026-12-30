@@ -1043,7 +1043,8 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 			board, _ := store.BuildSituationBoard(r.Context(), taskID)
 			cmts, _ := store.ListTaskComments(r.Context(), taskID, 300)
 			subs, _ := store.ListSubTasks(r.Context(), taskID)
-			hyps, _ := store.ListHypotheses(r.Context(), taskID, "all", 250)
+			hyps, _ := store.ListHypothesisViews(r.Context(), taskID, "all", 250)
+			goalGate, _ := store.EvaluateGoalGate(r.Context(), taskID)
 			apvs, _ := store.ListApprovals(r.Context(), taskID, "all", 100)
 			fnds, _ := store.ListFindings(r.Context(), platform.FindingFilter{TaskID: taskID, Limit: 200})
 			// Attach read-time verification truth so consumers can distinguish a
@@ -1077,6 +1078,7 @@ func (s *Server) handleTaskSubroutes(w http.ResponseWriter, r *http.Request) {
 				"comments":                   cmts,
 				"subTasks":                   subs,
 				"hypotheses":                 hyps,
+				"goalGate":                   goalGate,
 				"approvals":                  apvs,
 				"findings":                   verifiedFnds,
 				"findingVerificationSummary": platform.SummarizeFindingVerifications(verifiedFnds),

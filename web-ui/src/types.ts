@@ -211,6 +211,14 @@ export interface Hypothesis {
   conclusion?: string;
   findingId?: string;
   approvalId?: string;
+  dependsOn?: string[];
+  /** Derived readiness from the task's hypothesis view (not stored columns). */
+  ready?: boolean;
+  claimable?: boolean;
+  blockers?: string[];
+  unmetDependencies?: string[];
+  evidenceGrade?: string;
+  targetGateState?: string;
 }
 
 export interface Identity {
@@ -542,8 +550,43 @@ export interface TaskDetailResponse {
   artifacts: Artifact[];
   assets: Asset[];
   coverage?: { total: number; tested: number; coveragePercent: number };
+  /** Read-only goal-gate verdict; goal_met is blocked while allowed=false. */
+  goalGate?: GoalGateVerdict;
+  /** Compact world-state snapshot already returned by the daemon. */
+  situation?: SituationBoard;
   traffic: Traffic[];
   identities: Identity[];
+}
+
+export interface Criterion {
+  id: string;
+  taskId: string;
+  statement: string;
+  checkMode?: string;
+  required: boolean;
+  status: string;
+  confidence?: number;
+  blocker?: string;
+  evidenceIds?: string[];
+}
+
+export interface GoalGateVerdict {
+  allowed: boolean;
+  recommendedStatus: string;
+  totalRequired: number;
+  verifiedRequired: number;
+  remaining?: Criterion[];
+  blockers?: string[];
+}
+
+/** The subset of SituationBoard the Web task drawer consumes. */
+export interface SituationBoard {
+  criteria?: Criterion[];
+  untestedTop?: Asset[];
+  hypothesisCounts?: Record<string, number>;
+  activeHypotheses?: Hypothesis[];
+  waitingApprovals?: Hypothesis[];
+  falsifiedDeadEnd?: Hypothesis[];
 }
 
 export interface UpdateStatus {

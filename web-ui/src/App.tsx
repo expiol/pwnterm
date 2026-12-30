@@ -50,6 +50,10 @@ function Shell() {
   const [nav, setNav] = useState<NavKey>("board");
   const [topologyTaskKey, setTopologyTaskKey] = useState("");
   const [topologyLens, setTopologyLens] = useState<TopologyLens>("attack");
+  const [explorationFocus, setExplorationFocus] = useState<{ nodeId: string; requestId: number }>({
+    nodeId: "",
+    requestId: 0,
+  });
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [newIssueCol, setNewIssueCol] = useState<BoardColumn | null>(null);
   const [showRuntimes, setShowRuntimes] = useState(false);
@@ -58,6 +62,13 @@ function Shell() {
   const go = (k: NavKey) => {
     setNav(k);
     setSidebarOpen(false);
+  };
+
+  const openExploration = (issueKey: string, focusNodeId = "") => {
+    setTopologyLens("exploration");
+    setTopologyTaskKey(issueKey);
+    setExplorationFocus((cur) => ({ nodeId: focusNodeId, requestId: cur.requestId + 1 }));
+    go("topology");
   };
 
   // Global shortcuts: "/" focuses search, "c" opens New issue.
@@ -139,12 +150,17 @@ function Shell() {
               lens={topologyLens}
               onLensChange={setTopologyLens}
               focusTaskKey={topologyTaskKey}
+              focusNodeId={explorationFocus.nodeId}
+              focusRequestId={explorationFocus.requestId}
+              onClearFocusNode={() =>
+                setExplorationFocus((cur) => ({ nodeId: "", requestId: cur.requestId + 1 }))
+              }
               onClearFocusTask={() => setTopologyTaskKey("")}
               onOpenConnect={() => setShowRuntimes(true)}
             />
           )}
           {nav === "assets" && <AssetsView />}
-          {nav === "findings" && <FindingsView />}
+          {nav === "findings" && <FindingsView onOpenExploration={openExploration} />}
           {nav === "evidence" && <EvidenceView />}
           {nav === "cli" && <CliView onConnect={() => setShowRuntimes(true)} />}
           {nav === "browser" && <BrowserView />}
@@ -173,15 +189,12 @@ function Shell() {
         >
           <IssueDrawer
             onOpenTopology={(k) => {
+              setExplorationFocus((cur) => ({ nodeId: "", requestId: cur.requestId + 1 }));
               setTopologyLens("attack");
               setTopologyTaskKey(k);
               go("topology");
             }}
-            onOpenExploration={(k) => {
-              setTopologyLens("exploration");
-              setTopologyTaskKey(k);
-              go("topology");
-            }}
+            onOpenExploration={openExploration}
           />
         </ErrorBoundary>
       )}

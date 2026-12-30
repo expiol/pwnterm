@@ -1877,6 +1877,11 @@ h3.finding-title {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+.finding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .stack-list {
   display: flex;
   flex-direction: column;
@@ -6792,6 +6797,7 @@ details[open] > summary .fold-chevron {
 }
 
 .exp-kind-filter,
+.exp-status-filter,
 .exp-rel-legend {
   display: inline-flex;
   align-items: center;
@@ -6846,6 +6852,9 @@ details[open] > summary .fold-chevron {
   opacity: 0.42;
   cursor: not-allowed;
 }
+.exp-status-btn {
+  --nc: var(--accent);
+}
 .exp-kind-dot {
   display: inline-block;
   width: 7px;
@@ -6889,6 +6898,25 @@ details[open] > summary .fold-chevron {
   color: var(--muted);
   font-size: 10.5px;
   white-space: nowrap;
+}
+.exp-status-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in oklab, var(--accent) 7%, var(--surface));
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.exp-status-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.exp-status-banner .btn {
+  flex-shrink: 0;
 }
 .exp-issue-btn {
   flex-shrink: 0;
@@ -7295,14 +7323,20 @@ details[open] > summary .fold-chevron {
     min-width: 0;
   }
   .exp-kind-filter,
+  .exp-status-filter,
   .exp-rel-legend {
     max-width: 100%;
     overflow-x: auto;
     scrollbar-width: none;
   }
   .exp-kind-filter::-webkit-scrollbar,
+  .exp-status-filter::-webkit-scrollbar,
   .exp-rel-legend::-webkit-scrollbar {
     display: none;
+  }
+  .exp-status-banner {
+    flex-wrap: wrap;
+    padding: 6px 12px;
   }
   .exp-strip .toolbar-spacer {
     display: none;
@@ -7316,4 +7350,32 @@ details[open] > summary .fold-chevron {
   .exp-payload-row.is-multiline {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* Task-detail acceptance criteria and blockers */
+.acceptance-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.acceptance-item {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+}
+
+.acceptance-item-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.acceptance-blocker {
+  margin-top: 4px;
+  color: var(--red);
+  line-height: 1.45;
 }

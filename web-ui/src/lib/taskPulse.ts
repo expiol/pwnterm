@@ -5,9 +5,11 @@ export type PulseTone = "bad" | "warn" | "info" | "ok";
 
 export type PulseStepKind =
   | "approvals"
+  | "goalGate"
   | "candidates"
   | "runningHypotheses"
   | "pendingHypotheses"
+  | "blockedHypotheses"
   | "waitingHypotheses"
   | "coverageGap"
   | "reportReady";
@@ -29,6 +31,7 @@ export interface TaskPulse {
   hypotheses: {
     pending: number;
     running: number;
+    blocked: number;
     waitingApproval: number;
     verified: number;
     falsified: number;
@@ -41,6 +44,13 @@ export interface TaskPulse {
     total: number;
   };
   approvalsPending: number;
+  goalGate?: {
+    allowed: boolean;
+    totalRequired: number;
+    verifiedRequired: number;
+    remaining: number;
+    blockers: string[];
+  };
   steps: TaskPulseStep[];
 }
 
@@ -58,6 +68,9 @@ export function buildTaskPulse(d: TaskDetailResponse): TaskPulse {
   const hypotheses = {
     pending: countStatus(d.hypotheses, "pending"),
     running: countStatus(d.hypotheses, "running"),
+    blocked: d.hypotheses.filter(
+      (h) => (h.status || "").toLowerCase() === "pending" && h.ready === false
+    ).length,
     waitingApproval: countStatus(d.hypotheses, "waiting_approval"),
     verified: countStatus(d.hypotheses, "verified"),
     falsified: countStatus(d.hypotheses, "falsified"),
@@ -81,6 +94,18 @@ export function buildTaskPulse(d: TaskDetailResponse): TaskPulse {
   };
 
   const approvalsPending = d.approvals.filter((a) => (a.status || "").toLowerCase() === "pending").length;
+  const goalGate = d.goalGate
+    ? {
+        allowed: d.goalGate.allowed,
+        totalRequired: d.goalGate.totalRequired,
+        verifiedRequired: d.goalGate.verifiedRequired,
+        remaining: Math.max(
+          0,
+          d.goalGate.remaining?.length || d.goalGate.totalRequired - d.goalGate.verifiedRequired
+        ),
+        blockers: d.goalGate.blockers || [],
+      }
+    : undefined;
 
   const coverage = d.coverage
     ? {
@@ -95,14 +120,29 @@ export function buildTaskPulse(d: TaskDetailResponse): TaskPulse {
   if (approvalsPending > 0) {
     steps.push({ kind: "approvals", count: approvalsPending, tone: "bad", tab: "activity" });
   }
+  if (goalGate && !goalGate.allowed) {
+    steps.push({
+      kind: "goalGate",
+      count: goalGate.remaining || Math.max(0, goalGate.totalRequired - goalGate.verifiedRequired),
+      tone: "bad",
+    });
+  }
   if (findings.candidate > 0) {
     steps.push({ kind: "candidates", count: findings.candidate, tone: "warn", tab: "findings" });
   }
   if (hypotheses.running > 0) {
     steps.push({ kind: "runningHypotheses", count: hypotheses.running, tone: "info", tab: "graph" });
   }
-  if (hypotheses.pending > 0) {
-    steps.push({ kind: "pendingHypotheses", count: hypotheses.pending, tone: "info", tab: "graph" });
+  if (hypotheses.blocked > 0) {
+    steps.push({ kind: "blockedHypotheses", count: hypotheses.blocked, tone: "warn", tab: "graph" });
+  }
+  if (hypotheses.pending - hypotheses.blocked > 0) {
+    steps.push({
+      kind: "pendingHypotheses",
+      count: hypotheses.pending - hypotheses.blocked,
+      tone: "info",
+      tab: "graph",
+    });
   }
   if (hypotheses.waitingApproval > 0) {
     steps.push({ kind: "waitingHypotheses", count: hypotheses.waitingApproval, tone: "warn", tab: "graph" });
@@ -114,5 +154,5 @@ export function buildTaskPulse(d: TaskDetailResponse): TaskPulse {
     steps.push({ kind: "reportReady", count: 0, tone: "ok", tab: "activity" });
   }
 
-  return { coverage, hypotheses, findings, approvalsPending, steps };
+  return { coverage, hypotheses, findings, approvalsPending, goalGate, steps };
 }

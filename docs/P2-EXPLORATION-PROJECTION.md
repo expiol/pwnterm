@@ -78,4 +78,5 @@ Types live in `internal/platform/exploration_projection.go`:
 - Hint derivation is explicit-only; no automatic hint synthesis yet.
 - List reads use existing Store limits (up to 500 per collection); no pagination.
 - Projection is derived on demand, not persisted.
-- Finding-level lineage focus and status filtering are next.
+- Finding-level lineage focus and status filtering are implemented in the Web
+  exploration lens.

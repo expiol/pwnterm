@@ -34,7 +34,11 @@ type DrawerTab = "activity" | "assets" | "findings" | "evidence" | "graph" | "ag
 export function IssueDrawer({
   onOpenTopology,
   onOpenExploration,
-}: { onOpenTopology?: (issueKey: string) => void; onOpenExploration?: (issueKey: string) => void } = {}) {
+}: {
+  onOpenTopology?: (issueKey: string) => void;
+  /** Open the exploration graph for an issue, optionally focused on one node. */
+  onOpenExploration?: (issueKey: string, focusNodeId?: string) => void;
+} = {}) {
   const {
     t,
     lang,
@@ -179,7 +183,20 @@ export function IssueDrawer({
             <TabPanel idBase="issue" value={tab}>
               {tab === "activity" && <ActivityTab d={d} onNavigate={setTab} />}
               {tab === "assets" && <AssetsTab d={d} />}
-              {tab === "findings" && <FindingsTab d={d} />}
+              {tab === "findings" && (
+                <FindingsTab
+                  d={d}
+                  issueKey={key}
+                  onViewLineage={
+                    onOpenExploration
+                      ? (findingId) => {
+                          closeIssue();
+                          onOpenExploration(key, `finding:${findingId}`);
+                        }
+                      : undefined
+                  }
+                />
+              )}
               {tab === "evidence" && <EvidenceTab d={d} />}
               {tab === "graph" && (
                 <GraphTab
@@ -216,12 +233,16 @@ function pulseStepText(kind: PulseStepKind, count: number, t: (zh: string, en: s
   switch (kind) {
     case "approvals":
       return t(`处理待审批操作 (${count})`, `Resolve pending approvals (${count})`);
+    case "goalGate":
+      return t(`验收未满足 (${count})`, `Acceptance not met (${count})`);
     case "candidates":
       return t(`验证候选漏洞 (${count})`, `Verify candidate findings (${count})`);
     case "runningHypotheses":
       return t(`跟踪运行中假设 (${count})`, `Follow running hypotheses (${count})`);
     case "pendingHypotheses":
       return t(`推进待执行假设 (${count})`, `Advance pending hypotheses (${count})`);
+    case "blockedHypotheses":
+      return t(`解除阻塞假设 (${count})`, `Unblock hypotheses (${count})`);
     case "waitingHypotheses":
       return t(`等待审批的假设 (${count})`, `Hypotheses waiting for approval (${count})`);
     case "coverageGap":
@@ -262,8 +283,8 @@ function TaskPulseSection({ d, onNavigate }: { d: TaskDetailResponse; onNavigate
       <div className="pill-row">
         <Pill tone={pulse.hypotheses.running > 0 ? "info" : "neutral"}>
           {t(
-            `假设 运行 ${pulse.hypotheses.running} / 待执行 ${pulse.hypotheses.pending}`,
-            `Hypotheses ${pulse.hypotheses.running} running / ${pulse.hypotheses.pending} pending`
+            `假设 运行 ${pulse.hypotheses.running} / 待执行 ${pulse.hypotheses.pending} / 阻塞 ${pulse.hypotheses.blocked}`,
+            `Hypotheses ${pulse.hypotheses.running} running / ${pulse.hypotheses.pending} pending / ${pulse.hypotheses.blocked} blocked`
           )}
         </Pill>
         <Pill tone={pulse.findings.candidate > 0 ? "warn" : "neutral"}>
@@ -275,6 +296,19 @@ function TaskPulseSection({ d, onNavigate }: { d: TaskDetailResponse; onNavigate
         <Pill tone={pulse.approvalsPending > 0 ? "bad" : "neutral"}>
           {t(`待审批 ${pulse.approvalsPending}`, `Pending approvals ${pulse.approvalsPending}`)}
         </Pill>
+        {pulse.goalGate && (
+          <Pill tone={pulse.goalGate.allowed ? "ok" : "bad"}>
+            {pulse.goalGate.allowed
+              ? t(
+                  `验收 ${pulse.goalGate.verifiedRequired}/${pulse.goalGate.totalRequired} · 可 goal_met`,
+                  `Acceptance ${pulse.goalGate.verifiedRequired}/${pulse.goalGate.totalRequired} · goal_met open`
+                )
+              : t(
+                  `验收 ${pulse.goalGate.verifiedRequired}/${pulse.goalGate.totalRequired} · 未满足`,
+                  `Acceptance ${pulse.goalGate.verifiedRequired}/${pulse.goalGate.totalRequired} · blocked`
+                )}
+          </Pill>
+        )}
       </div>
       <div className="pill-row">
         {pulse.steps.map((step) => {
@@ -298,6 +332,85 @@ function TaskPulseSection({ d, onNavigate }: { d: TaskDetailResponse; onNavigate
           );
         })}
       </div>
+    </section>
+  );
+}
+
+function criterionTone(status: string): Tone {
+  switch ((status || "").toLowerCase()) {
+    case "verified":
+      return "ok";
+    case "falsified":
+      return "bad";
+    case "partial":
+      return "warn";
+    default:
+      return "neutral";
+  }
+}
+
+function AcceptanceSection({ d }: { d: TaskDetailResponse }) {
+  const { t } = useWorkspace();
+  const gate = d.goalGate;
+  const criteria = gate?.remaining || d.situation?.criteria || [];
+  const untested = d.situation?.untestedTop || [];
+  if (!gate && criteria.length === 0 && untested.length === 0) return null;
+  return (
+    <section>
+      <SectionLabel>{t("验收与阻塞", "Acceptance & blockers")}</SectionLabel>
+      {gate && (
+        <div className="pill-row">
+          <Pill tone={gate.allowed ? "ok" : "bad"}>
+            {gate.allowed ? t("goal_met 已允许", "goal_met allowed") : t("goal_met 被阻塞", "goal_met blocked")}
+          </Pill>
+          <Pill mono>
+            {t(
+              `必需验收 ${gate.verifiedRequired}/${gate.totalRequired}`,
+              `Required ${gate.verifiedRequired}/${gate.totalRequired}`
+            )}
+          </Pill>
+          {gate.recommendedStatus && <Pill mono>{gate.recommendedStatus}</Pill>}
+        </div>
+      )}
+      {gate && gate.blockers && gate.blockers.length > 0 && (
+        <div className="acceptance-list">
+          {gate.blockers.slice(0, 6).map((blocker, idx) => (
+            <div key={idx} className="acceptance-blocker mono">
+              {blocker}
+            </div>
+          ))}
+          {gate.blockers.length > 6 && (
+            <div className="faint small">{t(`还有 ${gate.blockers.length - 6} 个阻塞项`, `${gate.blockers.length - 6} more blockers`)}</div>
+          )}
+        </div>
+      )}
+      {criteria.length > 0 && (
+        <div className="acceptance-list">
+          {criteria.slice(0, 6).map((c) => (
+            <div key={c.id} className="acceptance-item">
+              <div className="acceptance-item-head">
+                <Pill tone={criterionTone(c.status)}>{c.status}</Pill>
+                {c.required && <Pill tone="accent">{t("必需", "Required")}</Pill>}
+                <span className="strong small break">{c.statement}</span>
+              </div>
+              {c.blocker && <div className="acceptance-blocker small">{c.blocker}</div>}
+            </div>
+          ))}
+          {criteria.length > 6 && (
+            <div className="faint small">{t(`还有 ${criteria.length - 6} 条验收项`, `${criteria.length - 6} more criteria`)}</div>
+          )}
+        </div>
+      )}
+      {untested.length > 0 && (
+        <div className="pill-row">
+          <span className="faint small">{t("未覆盖资产（Top）", "Untested assets (top)")}</span>
+          {untested.slice(0, 5).map((a) => (
+            <Pill key={a.id} mono title={a.url || a.value}>
+              {a.value || a.url}
+            </Pill>
+          ))}
+        </div>
+      )}
     </section>
   );
 }
@@ -339,6 +452,8 @@ function ActivityTab({ d, onNavigate }: { d: TaskDetailResponse; onNavigate: (ta
       </section>
 
       <TaskPulseSection d={d} onNavigate={onNavigate} />
+
+      <AcceptanceSection d={d} />
 
       <section>
         <SectionLabel>
@@ -521,7 +636,15 @@ function AssetsTab({ d }: { d: TaskDetailResponse }) {
   );
 }
 
-function FindingsTab({ d }: { d: TaskDetailResponse }) {
+function FindingsTab({
+  d,
+  issueKey,
+  onViewLineage,
+}: {
+  d: TaskDetailResponse;
+  issueKey: string;
+  onViewLineage?: (findingId: string) => void;
+}) {
   const { t } = useWorkspace();
   if (d.findings.length === 0) return <EmptyState compact icon="shield" title={t("暂无已确认漏洞", "No verified findings yet")} />;
   return (
@@ -538,6 +661,8 @@ function FindingsTab({ d }: { d: TaskDetailResponse }) {
               finding={f}
               evidence={d.evidence.filter((e) => e.findingId === f.id || e.links?.some((l) => l.targetKind === "finding" && l.targetId === f.id))}
               artifacts={d.artifacts}
+              issueKey={issueKey}
+              onViewLineage={onViewLineage}
               headingLevel={3}
               inFold
             />
@@ -633,12 +758,26 @@ function GraphTab({ d, onOpenExploration }: { d: TaskDetailResponse; onOpenExplo
                   <Icon name="branch" size={14} className="faint" />
                   <span className="hyp-title">{h.title}</span>
                   <Pill tone={HYP_TONE(h.status)}>{h.status}</Pill>
+                  {h.ready === true && <Pill tone="ok">{t("就绪", "Ready")}</Pill>}
+                  {h.ready === false && <Pill tone="warn">{t("阻塞", "Blocked")}</Pill>}
+                  {h.claimable && <Pill tone="info">{t("可认领", "Claimable")}</Pill>}
                 </div>
                 <div className="hyp-meta">
                   <Pill>{h.domain}</Pill>
                   <Pill mono>{h.riskLevel}</Pill>
+                  {h.evidenceGrade && <Pill mono>{h.evidenceGrade}</Pill>}
                   {h.targetValue && <span className="mono muted small break">{h.targetValue}</span>}
                 </div>
+                {h.dependsOn && h.dependsOn.length > 0 && (
+                  <div className="faint small mono">
+                    {t("依赖", "depends_on")}: {h.dependsOn.join(", ")}
+                  </div>
+                )}
+                {h.blockers && h.blockers.length > 0 && (
+                  <div className="acceptance-blocker small">
+                    {t("阻塞原因", "Blockers")}: {h.blockers.join("; ")}
+                  </div>
+                )}
                 {h.conclusion && (
                   <div className="hyp-conclusion">
                     <Markdown text={h.conclusion} />

@@ -13,7 +13,12 @@ interface FindingsResponse {
   artifacts: Artifact[];
 }
 
-export function FindingsView() {
+export function FindingsView({
+  onOpenExploration,
+}: {
+  /** Open the exploration graph for an issue, optionally focused on one node. */
+  onOpenExploration?: (issueKey: string, focusNodeId?: string) => void;
+} = {}) {
   const { t, lang, taskMap, query } = useWorkspace();
   const [sev, setSev] = useState<"" | Severity>("");
   const [runtimeFilter, setRuntimeFilter] = useState("");
@@ -35,6 +40,7 @@ export function FindingsView() {
   }, [items, selectedId]);
 
   const selected = items.find((f) => f.id === selectedId) || null;
+  const selectedIssueKey = selected ? taskMap.get(selected.taskId)?.issueKey : undefined;
   const evidence = useMemo(
     () => (selected ? (data?.evidence || []).filter((e) => e.findingId === selected.id || e.taskId === selected.taskId) : []),
     [data, selected]
@@ -114,7 +120,12 @@ export function FindingsView() {
                 finding={selected}
                 evidence={evidence}
                 artifacts={artifacts}
-                issueKey={taskMap.get(selected.taskId)?.issueKey}
+                issueKey={selectedIssueKey}
+                onViewLineage={
+                  onOpenExploration && selectedIssueKey
+                    ? (findingId) => onOpenExploration(selectedIssueKey, `finding:${findingId}`)
+                    : undefined
+                }
               />
             )}
           </div>

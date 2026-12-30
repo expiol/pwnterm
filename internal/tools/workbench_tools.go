@@ -753,6 +753,57 @@ type proposeHypothesisTool struct {
 	set *platformToolset
 }
 
+// activeHypothesisStatuses are the workflow states that still represent a live
+// exploration branch. Only these participate in propose_hypothesis dedupe:
+// verified/falsified/stalled branches are historical and may be retried with a
+// new mechanism.
+var activeHypothesisStatuses = []string{
+	platform.HypothesisPending,
+	platform.HypothesisRunning,
+	platform.HypothesisWaitingApproval,
+}
+
+// normalizeHypothesisKey lowercases, trims and collapses internal whitespace.
+// Title matching is intentionally exact after normalization: no fuzzy
+// similarity, so distinct but similar branches are never suppressed.
+func normalizeHypothesisKey(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+// normalizeHypothesisDomain mirrors CreateHypothesis's default domain so an
+// omitted domain still matches an existing branch stored with "web".
+func normalizeHypothesisDomain(s string) string {
+	s = normalizeHypothesisKey(s)
+	if s == "" {
+		s = "web"
+	}
+	return s
+}
+
+// findActiveDuplicateHypothesis reports an existing active branch of taskID
+// whose normalized (domain, target_value, title) matches the proposed one.
+// Only active statuses are queried; terminal branches never block a retry.
+func findActiveDuplicateHypothesis(ctx context.Context, store *platform.Store, taskID, domain, targetValue, title string) (platform.Hypothesis, bool, error) {
+	wantDomain := normalizeHypothesisDomain(domain)
+	wantTarget := normalizeHypothesisKey(targetValue)
+	wantTitle := normalizeHypothesisKey(title)
+	for _, status := range activeHypothesisStatuses {
+		items, err := store.ListHypotheses(ctx, taskID, status, 500)
+		if err != nil {
+			return platform.Hypothesis{}, false, err
+		}
+		for _, h := range items {
+			if normalizeHypothesisDomain(h.Domain) != wantDomain ||
+				normalizeHypothesisKey(h.TargetValue) != wantTarget ||
+				normalizeHypothesisKey(h.Title) != wantTitle {
+				continue
+			}
+			return h, true, nil
+		}
+	}
+	return platform.Hypothesis{}, false, nil
+}
+
 func (t *proposeHypothesisTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
 	var in struct {
 		TaskID      string   `json:"task_id"`
@@ -772,7 +823,17 @@ func (t *proposeHypothesisTool) Call(ctx context.Context, args json.RawMessage, 
 	if err != nil {
 		return nil, err
 	}
-	h, err := t.set.service.Store().CreateHypothesis(ctx, platform.Hypothesis{
+	store := t.set.service.Store()
+	if existing, dup, derr := findActiveDuplicateHypothesis(ctx, store, taskID, in.Domain, in.TargetValue, in.Title); derr != nil {
+		return nil, derr
+	} else if dup {
+		return &types.ToolResult{
+			Output: fmt.Sprintf("Duplicate active hypothesis not created: existing hypothesis %q (id=%s, status=%s, domain=%s, target=%s) is already active. Use update_hypothesis with hypothesis_id=%s to extend or advance it instead of proposing a duplicate branch.",
+				existing.Title, existing.ID, existing.Status, existing.Domain, existing.TargetValue, existing.ID),
+			ToolUseID: toolUseIDFromContext(toolCtx),
+		}, nil
+	}
+	h, err := store.CreateHypothesis(ctx, platform.Hypothesis{
 		TaskID:      taskID,
 		Domain:      in.Domain,
 		TargetValue: in.TargetValue,
