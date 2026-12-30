@@ -60,3 +60,20 @@ WAF-bypass run.
 - Coverage frontier/waiver UX beyond the top untested assets.
 - A default-agent wrap-up handoff (no specialized reporter/retester role).
 - Optional operator-confirmed report generation from a completed milestone.
+
+## Live validation
+
+After the fixes, a fresh isolated lab run (PWN-45, `run_157cfb3e7962`) completed
+the full loop:
+
+- `run_oracle unauth-exposure` on `http://lab-target:8080/%66lag` with the
+  literal `flag` marker returned `vulnerable` and recorded
+  `deterministic_rule` evidence `evd_or_b6d2fa0d96697b0b090f5026`.
+- The finding became `confirmed` (`fnd_144d9159a0bd`).
+- The run finished `completed/verified`, the task finished `done`, and the
+  `configure_engagement board_status=done` call was allowed only after the
+  trusted oracle evidence existed.
+
+The earlier PWN-44 run showed the failure mode before the final fixes: the agent
+was rejected on the `flag` marker, then set `board_status=done` directly and
+left a done task with a partial run and a candidate finding.
