@@ -75,3 +75,9 @@ change therefore marks older reports stale until regenerated.
 - Independent verifier/retester role and claim-blind clean-room replay.
 - ESR/UBQ and cost-to-verified evaluation metrics/adjudication.
 - Operator override path for trusted contradiction on high/critical findings.
+
+## Deployment
+
+The self-hosted evaluation server was moved to the P1 dev build `3.10.0-p1`
+(`sha256 c7bd856acef274560464dfc2b37fd746c6dd70a169e7d950240c42094cbc6844`);
+the official release remains `v3.10.0`.
