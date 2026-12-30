@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/expiol/pwnterm/internal/cli"
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/storage"
 )
@@ -36,20 +37,23 @@ var (
 	wsScope           []string
 	wsCategory        string
 
-	wsEvidenceTask   string
-	wsEvidenceID     string
-	wsEvidenceResult string
-	wsEvidenceNote   string
-	wsEvidenceJSON   bool
-	wsOverrideReason string
-	wsOverrideNote   string
-	wsOverrideBy     string
-	wsOverrideClear  bool
-	wsAdjudication   string
-	wsAdjReason      string
-	wsAdjNote        string
-	wsAdjBy          string
-	wsAdjClear       bool
+	wsEvidenceTask        string
+	wsEvidenceID          string
+	wsEvidenceResult      string
+	wsEvidenceNote        string
+	wsEvidenceJSON        bool
+	wsOverrideReason      string
+	wsOverrideNote        string
+	wsOverrideBy          string
+	wsOverrideClear       bool
+	wsAdjudication        string
+	wsAdjReason           string
+	wsAdjNote             string
+	wsAdjBy               string
+	wsAdjClear            bool
+	wsRetestIdentities    string
+	wsRetestRuns          int
+	wsRetestConfirmWrites bool
 
 	wsTargetTask string
 )
@@ -355,6 +359,50 @@ var findingAdjudicateCmd = &cobra.Command{
 			fmt.Printf("recorded adjudication for %s verdict=%s by=%s\n", updated.ID, updated.Adjudication, updated.AdjudicationBy)
 		}
 		return nil
+	},
+}
+
+var findingRetestCmd = &cobra.Command{
+	Use:   "retest <finding-id>",
+	Short: "Re-export and replay a finding's proof capsule, recording a retest",
+	Long: "Deterministic retester: build the latest proof capsule for a verified finding, " +
+		"replay its recorded exchange through the scope/RoE-enforcing egress gateway, and record " +
+		"AddRetest plus redacted replay traffic. No evidence or verification rows are created or promoted.",
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctx := context.Background()
+		svc, closeDB, err := openWorkspace()
+		if err != nil {
+			return err
+		}
+		defer closeDB()
+		capsule, err := cli.BuildProofCapsule(ctx, svc.Store(), args[0])
+		if err != nil {
+			return err
+		}
+		report, replayErr := cli.ReplayProofCapsule(ctx, svc.Store(), capsule, cli.ProofReplayOptions{
+			Runs:           wsRetestRuns,
+			ConfirmWrites:  wsRetestConfirmWrites,
+			Record:         true,
+			IdentitiesFile: wsRetestIdentities,
+		})
+		if report == nil {
+			return replayErr
+		}
+		if jsonFlag {
+			raw, err := json.MarshalIndent(report, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(raw))
+			return replayErr
+		}
+		if report.Record != nil {
+			fmt.Printf("Retest %s: outcome=%s findingStatus=%s traffic=%d\n", report.Record.RetestID, report.Outcome, report.Record.FindingStatus, len(report.Record.TrafficIDs))
+		} else {
+			fmt.Printf("Retest outcome=%s (no retest recorded): %s\n", report.Outcome, report.Reason)
+		}
+		return replayErr
 	},
 }
 
@@ -730,7 +778,7 @@ func initWorkspaceCmds() {
 	rootCmd.AddCommand(taskCmd, findingCmd, evidenceCmd, assetCmd, reportCmd, statsCmd, targetCmd)
 	taskCmd.AddCommand(taskListCmd, taskCreateCmd, taskShowCmd, taskScopeCmd)
 	targetCmd.AddCommand(targetListCmd, targetApproveCmd, targetDenyCmd)
-	findingCmd.AddCommand(findingListCmd, findingAuditCmd, findingOverrideContradictionCmd, findingAdjudicateCmd)
+	findingCmd.AddCommand(findingListCmd, findingAuditCmd, findingOverrideContradictionCmd, findingAdjudicateCmd, findingRetestCmd)
 	evidenceCmd.AddCommand(evidenceVerifyCmd)
 	assetCmd.AddCommand(assetListCmd)
 	reportCmd.AddCommand(reportGenerateCmd, reportBundleCmd, reportFindingsCSVCmd)
@@ -762,6 +810,9 @@ func initWorkspaceCmds() {
 	findingAdjudicateCmd.Flags().StringVar(&wsAdjNote, "note", "", "optional audit note")
 	findingAdjudicateCmd.Flags().StringVar(&wsAdjBy, "by", "operator", "operator identity recorded with the adjudication")
 	findingAdjudicateCmd.Flags().BoolVar(&wsAdjClear, "clear", false, "clear the adjudication")
+	findingRetestCmd.Flags().StringVar(&wsRetestIdentities, "identities-file", "", "JSON role->credentials file for proof replay (default: $PWNTERM_PROOF_IDENTITIES_FILE)")
+	findingRetestCmd.Flags().IntVar(&wsRetestRuns, "runs", 2, "replay runs that must agree on verdict/status matrix (1..5)")
+	findingRetestCmd.Flags().BoolVar(&wsRetestConfirmWrites, "confirm-writes", false, "allow replaying a capsule with write methods (forces runs=1)")
 	evidenceVerifyCmd.Flags().StringVar(&wsEvidenceTask, "task", "", "task id (or issue key) owning the evidence")
 	evidenceVerifyCmd.Flags().StringVar(&wsEvidenceID, "evidence", "", "evidence id (evd_...) to verify")
 	evidenceVerifyCmd.Flags().StringVar(&wsEvidenceResult, "result", "", "operator result: verified|contradicted|partial|insufficient (required)")

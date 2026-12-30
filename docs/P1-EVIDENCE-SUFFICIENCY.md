@@ -83,6 +83,19 @@ pwnterm proof replay capsule.json --identities-file ids.json --record
 This records `AddRetest` plus redacted replay traffic, without creating or
 promoting evidence/verification rows.
 
+A one-command deterministic retester wrapper is also available:
+
+```bash
+pwnterm finding retest fnd_xxx --identities-file ids.json --runs 2
+pwnterm finding retest fnd_xxx --identities-file ids.json --json
+```
+
+It builds the latest proof capsule for a currently verified finding, replays
+the recorded exchange through the standalone scope/RoE gateway, and records
+`AddRetest` plus redacted replay traffic. Findings without an exportable
+built-in-oracle proof are refused; no evidence or verification rows are
+created or promoted.
+
 ## Operator contradiction override
 
 High/critical claim-typed findings with a trusted contradiction can be
@@ -150,7 +163,8 @@ truth and remain 0 until findings are adjudicated.
 ## Remaining P1 work
 
 - Dedicated verifier/retester agent role in the scheduler (the operator-driven
-  clean-room replay and retester primitive are now available).
+  clean-room replay, retester primitive and `finding retest` wrapper are now
+  available).
 - Cost-to-verified evaluation metrics and broader benchmark adjudication.
 
 ## Deployment

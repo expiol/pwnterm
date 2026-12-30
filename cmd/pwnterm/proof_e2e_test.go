@@ -1197,6 +1197,19 @@ func TestProofCapsuleKestrelE2E(t *testing.T) {
 	}
 	t.Logf("H: write capsule gate (40 zero requests without --confirm-writes; 1 run of 4 POSTs with it)")
 
+	// Deterministic retester role: one command re-exports the latest capsule,
+	// replays it, and records AddRetest + redacted replay traffic.
+	r = runCLI(t, home, extraEnv, "finding", "retest", seed.bolaID,
+		"--identities-file", idsPath, "--runs", "1", "--json")
+	if r.exitCode != 0 {
+		t.Fatalf("finding retest exit=%d, want 0 (stdout=%s stderr=%s)", r.exitCode, r.stdout, r.stderr)
+	}
+	retestRep := proofDecodeReplay(t, r)
+	if retestRep.Outcome != "PASS" || retestRep.Record == nil || retestRep.Record.RetestStatus != "still_vulnerable" {
+		t.Fatalf("finding retest report = %+v", retestRep)
+	}
+	t.Logf("H2: finding retest re-exported/replayed the capsule and recorded a PASS retest")
+
 	// ---------------------------------------------------------------- I.
 	// Active RoE hash mismatch => 30, zero requests. Same scope snapshot, so
 	// the scope gate passes and the RoE gate is what refuses.

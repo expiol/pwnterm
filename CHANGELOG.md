@@ -16,6 +16,7 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 - `pwnterm proof replay --clean-room` performs a read-only claim-blind replay in a fresh process, withholds finding/evidence/verification identifiers, and refuses `--record`; the existing `--record` path remains the operator retester primitive.
 - Operator-only `pwnterm finding override-contradiction <id> --reason ...` can explicitly override a trusted contradiction on high/critical claim-typed findings; the override is stored with operator/reason/timestamp and surfaced in verification truth.
 - Operator-only `pwnterm finding adjudicate <id> --verdict ... --reason ...` records TP/TP-extra/weak/debatable/FP/unsupported adjudication; `finding audit` now reports ESR and UBQ alongside proof-level coverage.
+- `pwnterm finding retest <id>` re-exports a verified finding's latest proof capsule, replays it through the scope/RoE gateway, and records AddRetest plus redacted replay traffic without promoting evidence/verification.
 
 ## [3.10.0] - 2026-12-30
 
