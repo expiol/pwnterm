@@ -60,6 +60,29 @@ quote/control coverage, verified findings missing quote/control, and authz
 findings verified with control evidence. This is a descriptive metric snapshot,
 not a human-adjudicated precision score.
 
+## Claim-blind clean-room replay and retester primitive
+
+Proof capsule replay now supports a claim-blind clean-room mode:
+
+```bash
+pwnterm proof replay capsule.json --identities-file ids.json --clean-room
+```
+
+In this mode the replay runs in a fresh process using only the sealed capsule,
+scope/RoE and identities; it does not load the finding/claim row, refuses
+`--record`, and withholds finding/evidence/verification identifiers from the
+receipt. The replay still validates capsule digest, scope, active RoE and
+identities before any request. It never promotes evidence or findings.
+
+The existing retester primitive remains:
+
+```bash
+pwnterm proof replay capsule.json --identities-file ids.json --record
+```
+
+This records `AddRetest` plus redacted replay traffic, without creating or
+promoting evidence/verification rows.
+
 ## Example
 
 ```json
@@ -88,7 +111,8 @@ not a human-adjudicated precision score.
 
 ## Remaining P1 work
 
-- Independent verifier/retester role and claim-blind clean-room replay.
+- Dedicated verifier/retester agent role in the scheduler (the operator-driven
+  clean-room replay and retester primitive are now available).
 - ESR/UBQ and cost-to-verified evaluation metrics/adjudication.
 - Operator override path for trusted contradiction on high/critical findings.
 

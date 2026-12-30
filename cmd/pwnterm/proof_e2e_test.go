@@ -790,6 +790,30 @@ func TestProofCapsuleKestrelE2E(t *testing.T) {
 		t.Fatalf("default replay changed finding/retests: %+v", afterSnap)
 	}
 
+	// Claim-blind clean-room replay: the capsule is replayed in a fresh process
+	// without loading the finding/claim row; --record is refused and the
+	// receipt withholds finding/evidence/verification identifiers.
+	r = runCLI(t, home, extraEnv, "proof", "replay", capsulePath,
+		"--identities-file", idsPath, "--clean-room", "--json")
+	if r.exitCode != 0 {
+		t.Fatalf("clean-room replay exit=%d, want 0 (stdout=%s stderr=%s)", r.exitCode, r.stdout, r.stderr)
+	}
+	cleanRep := proofDecodeReplay(t, r)
+	if cleanRep.Outcome != "PASS" || cleanRep.FindingID != "" || cleanRep.EvidenceID != "" || cleanRep.VerificationID != "" {
+		t.Fatalf("clean-room report leaked identity: %+v", cleanRep)
+	}
+	if !strings.Contains(strings.Join(cleanRep.Warnings, " "), "clean-room") {
+		t.Fatalf("clean-room warning missing: %+v", cleanRep.Warnings)
+	}
+	r = runCLI(t, home, extraEnv, "proof", "replay", capsulePath,
+		"--identities-file", idsPath, "--clean-room", "--record", "--json")
+	if r.exitCode != 40 {
+		t.Fatalf("clean-room --record exit=%d, want 40", r.exitCode)
+	}
+	if got := proofSnapshot(t, home, seed.task.ID, seed.bolaID); got != beforeSnap {
+		t.Fatalf("clean-room replay wrote to DB: before=%+v after=%+v", beforeSnap, got)
+	}
+
 	// Backup exposure: default --runs (2) + identities via env var; human output.
 	beforeLab = lab.targetRequestCount()
 	envWithIds := append(append([]string{}, extraEnv...), "PWNTERM_PROOF_IDENTITIES_FILE="+idsPath)

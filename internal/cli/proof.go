@@ -300,9 +300,13 @@ func ExportProofCapsule(ctx context.Context, store *platform.Store, findingID, o
 
 // ProofReplayOptions configures ReplayProofCapsule.
 type ProofReplayOptions struct {
-	Runs           int
-	ConfirmWrites  bool
-	Record         bool
+	Runs          int
+	ConfirmWrites bool
+	Record        bool
+	// CleanRoom performs a read-only, claim-blind replay: it does not load the
+	// finding/claim row, refuses Record, and withholds finding/evidence/
+	// verification identifiers from the receipt.
+	CleanRoom      bool
 	IdentitiesFile string
 }
 
@@ -436,6 +440,9 @@ func ReplayProofCapsule(ctx context.Context, store *platform.Store, c *verify.Ca
 
 	// --record needs the finding row; check before any request so a missing
 	// finding never causes live probes.
+	if opts.CleanRoom && opts.Record {
+		return proofRefuse(c, verify.OutcomeInvalid, ExitInvalid, "clean-room replay is read-only; --record is not allowed")
+	}
 	if opts.Record {
 		f, ferr := store.GetFinding(ctx, c.FindingID)
 		if ferr != nil || f.TaskID != task.ID {
@@ -666,6 +673,12 @@ func ReplayProofCapsule(ctx context.Context, store *platform.Store, c *verify.Ca
 		report = verify.NewReplayReport(c)
 	}
 	report.Warnings = append(report.Warnings, trafficErrs...)
+	if opts.CleanRoom {
+		report.FindingID = ""
+		report.EvidenceID = ""
+		report.VerificationID = ""
+		report.Warnings = append(report.Warnings, "clean-room: finding/evidence/verification identity withheld; claim narrative was not loaded")
+	}
 	if rerr != nil {
 		code := report.ExitCode
 		if code == 0 {

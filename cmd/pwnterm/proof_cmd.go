@@ -24,6 +24,7 @@ var (
 	proofReplayReceiptOut    string
 	proofReplayRecord        bool
 	proofReplayConfirmWrites bool
+	proofReplayCleanRoom     bool
 )
 
 const proofLongHelp = `Proof Capsules v1: portable, redacted, deterministic proof for a verified finding.
@@ -146,6 +147,7 @@ func initProofCmds() {
 	proofReplayCmd.Flags().StringVar(&proofReplayReceiptOut, "receipt-out", "", "also write the replay receipt JSON to this file")
 	proofReplayCmd.Flags().BoolVar(&proofReplayRecord, "record", false, "record the result (AddRetest + redacted replay traffic); default is read-only")
 	proofReplayCmd.Flags().BoolVar(&proofReplayConfirmWrites, "confirm-writes", false, "allow manually crafted capsules with write methods (forces --runs 1)")
+	proofReplayCmd.Flags().BoolVar(&proofReplayCleanRoom, "clean-room", false, "claim-blind replay: do not load finding/claim data, refuse --record, and withhold finding/evidence/verification ids from the receipt")
 
 	// Coded outcomes are normal results: keep stderr to the single error line
 	// printed by main (no cobra usage dump for exit 10/20/30/40).
@@ -336,6 +338,7 @@ func runProofReplay(cmd *cobra.Command, args []string) error {
 		Runs:           proofReplayRuns,
 		ConfirmWrites:  proofReplayConfirmWrites,
 		Record:         proofReplayRecord,
+		CleanRoom:      proofReplayCleanRoom,
 		IdentitiesFile: proofReplayIdentities,
 	})
 	if report == nil {
