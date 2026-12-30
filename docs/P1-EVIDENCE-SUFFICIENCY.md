@@ -119,5 +119,5 @@ promoting evidence/verification rows.
 ## Deployment
 
 The self-hosted evaluation server was moved to the P1 dev build `3.10.0-p1`
-(`sha256 b11e42ee26dc940eec26f1aef04c14a22eef788badb282c668e225fb80ca313c`);
+(`sha256 87a83a1a42454e55c66cd2cc10d028799935a94047b766cabf3e538b7539f74d`);
 the official release remains `v3.10.0`.

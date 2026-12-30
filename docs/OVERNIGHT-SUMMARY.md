@@ -76,7 +76,7 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
 
 - Release `v3.10.0` published: GitHub release, cross-platform binaries, Web UI bundle,
   npm package and Homebrew formula; server runs the official linux-amd64 asset.
-- `pwnterm` binary: `3.10.0-p1` dev build, `sha256 b11e42ee26dc940eec26f1aef04c14a22eef788badb282c668e225fb80ca313c`
+- `pwnterm` binary: `3.10.0-p1` dev build, `sha256 87a83a1a42454e55c66cd2cc10d028799935a94047b766cabf3e538b7539f74d`
   (official release remains `v3.10.0`).
 - `/remote` daemon listens on `*:8787` with the original TLS certificate fingerprint.
 - `pwnterm-daemon`, `pwnterm-safety-watchdog`, `pwnterm-artex-labnet`: active.
