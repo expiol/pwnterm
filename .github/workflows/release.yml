@@ -214,7 +214,9 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Go test suite (race)
-        run: go test $GO_PACKAGES -count=1 -race
+        # The internal/cli race suite can exceed Go's default 10m per-package
+        # timeout on a 2-core GitHub runner; the gate itself is still 30m.
+        run: go test $GO_PACKAGES -count=1 -race -timeout 20m
 
   lint:
     name: Lint gate
