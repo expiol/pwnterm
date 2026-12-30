@@ -171,8 +171,8 @@ func TestHybridStorageAsciinemaEvidenceTopologyDaemonAndBundleE2E(t *testing.T) 
 		activeTables = append(activeTables, name)
 	}
 	_ = rows.Close()
-	if len(activeTables) > 33 {
-		t.Fatalf("expected slimmed v22 schema (<=33 logical tables including platform_migrations), got %d: %v", len(activeTables), activeTables)
+	if len(activeTables) > 34 {
+		t.Fatalf("expected slimmed v22 schema (<=34 logical tables including platform_migrations and conversations), got %d: %v", len(activeTables), activeTables)
 	}
 	if evdID == "" {
 		if err := db.QueryRow(`SELECT id FROM evidence WHERE task_id = ? LIMIT 1`, taskID).Scan(&evdID); err != nil {

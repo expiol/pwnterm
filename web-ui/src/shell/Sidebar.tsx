@@ -105,7 +105,7 @@ export function Sidebar({
     {
       key: "cli",
       icon: "terminal",
-      label: t("实时 CLI", "Live CLI"),
+      label: t("运行控制台", "Run Console"),
       count: board ? onlineRuntimes || (activeSnap ? 1 : 0) : undefined,
       alert: !!activeSnap?.pendingPrompt || (board?.pendingApprovals?.length || 0) > 0,
     },
@@ -113,7 +113,7 @@ export function Sidebar({
     {
       key: "fleet",
       icon: "server",
-      label: t("机群节点", "Fleet"),
+      label: t("运行节点", "Runtimes"),
       count: runtimes.length > 0 ? onlineRuntimes : undefined,
     },
     { key: "traffic", icon: "traffic", label: t("HTTP 流量", "HTTP traffic"), count: dash?.traffic },
@@ -167,13 +167,13 @@ export function Sidebar({
 
         <div className="sb-section">
           <div className="sb-label">
-            <span>{t("CLI 节点", "Runtimes")}</span>
-            <IconButton icon="plus" size={13} className="sm" label={t("接入新机器", "Connect a machine")} onClick={onConnect} />
+            <span>{t("运行节点", "Runtimes")}</span>
+            <IconButton icon="plus" size={13} className="sm" label={t("接入运行节点", "Connect a runtime")} onClick={onConnect} />
           </div>
           {runtimes.length === 0 && (
             <button className="sb-item muted" onClick={onConnect}>
               <Icon name="plug" size={15} />
-              <span className="sb-item-label">{t("接入 CLI", "Connect CLI")}</span>
+              <span className="sb-item-label">{t("接入运行节点", "Connect runtime")}</span>
             </button>
           )}
           {runtimes.map((rt) => (

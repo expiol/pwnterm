@@ -31,6 +31,7 @@ func (a *App) runPrintMode(prompt string) error {
 			return err
 		}
 	}
+	a.recordConversationUserPrompt(prompt)
 	output, err := a.queryEngine.SubmitMessage(a.ctx, prompt)
 	if err != nil {
 		return fmt.Errorf("submit prompt: %w", err)
@@ -292,16 +293,22 @@ func (a *App) activeDisplay() (profile, model, endpoint string, style prompt.Sty
 }
 
 func (a *App) promptString() string {
-	label := "pwnterm"
+	var label string
 	if a.task != nil {
 		if a.task.IssueKey != "" {
 			label = a.task.IssueKey
 		} else {
 			label = "task:" + a.task.ID
 		}
+	} else {
+		label = "unscoped, no RoE"
 	}
 	_, model, _, style := a.activeDisplay()
-	return a.newUI(true).prompt(label, model, string(style))
+	base := a.newUI(true).prompt(label, model, string(style))
+	if status := a.promptContextLine(termWidth() - 1); status != "" {
+		return status + "\n" + base
+	}
+	return base
 }
 
 func (a *App) submitTurn(prompt string) {
@@ -316,9 +323,11 @@ func (a *App) submitTurn(prompt string) {
 	}
 	// Workflow prefixes (/attack, /recon, /audit, /analysis, /report) are
 	// handled in submitPrompt as persistent mode switches.
+	a.recordConversationUserPrompt(prompt)
 	output, err := a.queryEngine.SubmitMessage(a.ctx, prompt)
 	if err != nil {
 		u.errorText(err.Error())
+		a.finishTurnRun(&query.ResultMessage{Type: "result", Subtype: "error", IsError: true, Result: err.Error()})
 		return
 	}
 	sp := startSpinner(os.Stderr, u.color, "Thinking…")
@@ -343,6 +352,7 @@ func (a *App) submitTurn(prompt string) {
 	mdStream := newMarkdownStream(u)
 	streamedTurn := false
 	thinkingChars := 0
+	var result *query.ResultMessage
 
 	for event := range output {
 		switch msg := event.(type) {
@@ -415,6 +425,8 @@ func (a *App) submitTurn(prompt string) {
 			}
 		case query.ResultMessage:
 			stopSP()
+			copy := msg
+			result = &copy
 			if streamedTurn {
 				if rem := mdStream.Flush(); rem != "" {
 					fmt.Fprint(u.out, rem)
@@ -428,6 +440,7 @@ func (a *App) submitTurn(prompt string) {
 			}
 		}
 	}
+	a.finishTurnRun(result)
 }
 
 func assistantTextFromAny(message any) string {

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/types"
 )
 
@@ -59,24 +60,26 @@ type PendingApprovalPrompt struct {
 
 // CLISnapshot summarizes one interactive CLI runtime's live state and recent transcript.
 type CLISnapshot struct {
-	RuntimeID      string                 `json:"runtimeId"`
-	RunID          string                 `json:"runId,omitempty"`
-	RuntimeName    string                 `json:"runtimeName"`
-	Hostname       string                 `json:"hostname"`
-	OSArch         string                 `json:"osArch"`
-	Version        string                 `json:"version"`
-	Cwd            string                 `json:"cwd"`
-	Model          string                 `json:"model"`
-	Workflow       string                 `json:"workflow,omitempty"`
-	Busy           bool                   `json:"busy"`
-	QueuedCount    int                    `json:"queuedCount,omitempty"`
-	ActiveTaskID   string                 `json:"activeTaskId,omitempty"`
-	ActiveIssueKey string                 `json:"activeIssueKey,omitempty"`
-	ProxyStatus    string                 `json:"proxyStatus,omitempty"`
-	PendingPrompt  *PendingApprovalPrompt `json:"pendingPrompt,omitempty"`
-	AgentRuns      []types.AgentRun       `json:"agentRuns,omitempty"`
-	Transcript     []LiveTurnEntry        `json:"transcript,omitempty"`
-	UpdatedAt      time.Time              `json:"updatedAt"`
+	RuntimeID         string                 `json:"runtimeId"`
+	RunID             string                 `json:"runId,omitempty"`
+	ConversationID    string                 `json:"conversationId,omitempty"`
+	ConversationTitle string                 `json:"conversationTitle,omitempty"`
+	RuntimeName       string                 `json:"runtimeName"`
+	Hostname          string                 `json:"hostname"`
+	OSArch            string                 `json:"osArch"`
+	Version           string                 `json:"version"`
+	Cwd               string                 `json:"cwd"`
+	Model             string                 `json:"model"`
+	Workflow          string                 `json:"workflow,omitempty"`
+	Busy              bool                   `json:"busy"`
+	QueuedCount       int                    `json:"queuedCount,omitempty"`
+	ActiveTaskID      string                 `json:"activeTaskId,omitempty"`
+	ActiveIssueKey    string                 `json:"activeIssueKey,omitempty"`
+	ProxyStatus       string                 `json:"proxyStatus,omitempty"`
+	PendingPrompt     *PendingApprovalPrompt `json:"pendingPrompt,omitempty"`
+	AgentRuns         []types.AgentRun       `json:"agentRuns,omitempty"`
+	Transcript        []LiveTurnEntry        `json:"transcript,omitempty"`
+	UpdatedAt         time.Time              `json:"updatedAt"`
 }
 
 // LiveCLIEvent streams incremental terminal deltas over WebSocket to Web & Cloud Hub viewers.
@@ -105,6 +108,16 @@ type LiveCLIController interface {
 	Interrupt() bool
 	ResolveApprovalPrompt(promptID, choice string) bool
 	SubscribeLive(fn func(LiveCLIEvent)) (unsubscribe func())
+}
+
+// ConversationController is an optional extension implemented by
+// LiveCLIController runtimes that understand durable conversations. The daemon
+// uses it to expose the active conversation in live snapshots and to switch
+// conversations before submitting a prompt or from the conversation endpoint.
+type ConversationController interface {
+	CurrentConversationID() string
+	OpenConversation(ctx context.Context, conversationID string) error
+	NewConversation(ctx context.Context, taskRef, title string) (platform.Conversation, error)
 }
 
 // ApprovalInputModifier is an optional extension implemented by
@@ -199,9 +212,6 @@ func (b *LiveTranscriptBuffer) SetRuntimeID(id string) {
 func (b *LiveTranscriptBuffer) Restore(entries []LiveTurnEntry) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if len(entries) == 0 {
-		return
-	}
 	if len(entries) > b.maxEntries {
 		entries = entries[len(entries)-b.maxEntries:]
 	}

@@ -128,6 +128,8 @@ var ErrCheckpointTooLarge = errors.New("checkpoint summary exceeds maximum size 
 type Run struct {
 	ID            string     `json:"id"`
 	TaskID        string     `json:"taskId"`
+	SessionID     string     `json:"sessionId,omitempty"`
+	RuntimeID     string     `json:"runtimeId,omitempty"`
 	ParentRunID   string     `json:"parentRunId,omitempty"`
 	ForkedFromSeq int64      `json:"forkedFromSeq,omitempty"`
 	Kind          string     `json:"kind"`
@@ -147,6 +149,12 @@ type Run struct {
 	UpdatedAt     time.Time  `json:"updatedAt"`
 	EndedAt       *time.Time `json:"endedAt,omitempty"`
 }
+
+// runSelectColumns is the canonical projection for scanRun. Keep the order in
+// sync with scanRun and CreateRun's INSERT column list.
+const runSelectColumns = `id, task_id, session_id, runtime_id, parent_run_id, forked_from_seq, kind, status,
+		result_subtype, model_id, prompt_profile, prompt_hash, roe_hash, checkpoint_id, resume_after,
+		world_rev, budget_json, usage_json, error_text, created_at, updated_at, ended_at`
 
 // RunEvent is one immutable event in the append-only session log (`run_<id>.events.jsonl`).
 type RunEvent struct {
@@ -210,6 +218,8 @@ type Lease struct {
 
 func (s *Store) CreateRun(ctx context.Context, r Run) (Run, error) {
 	r.TaskID = strings.TrimSpace(r.TaskID)
+	r.SessionID = strings.TrimSpace(r.SessionID)
+	r.RuntimeID = strings.TrimSpace(r.RuntimeID)
 	if r.ID == "" {
 		r.ID = NewID("run")
 	}
@@ -229,22 +239,31 @@ func (s *Store) CreateRun(ctx context.Context, r Run) (Run, error) {
 	r.CreatedAt, r.UpdatedAt = now, now
 	err := s.WithWriteTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO runs
-			(id, task_id, parent_run_id, forked_from_seq, kind, status, result_subtype, model_id,
+			(id, task_id, session_id, runtime_id, parent_run_id, forked_from_seq, kind, status, result_subtype, model_id,
 			 prompt_profile, prompt_hash, roe_hash, checkpoint_id, resume_after, world_rev,
 			 budget_json, usage_json, error_text, created_at, updated_at, ended_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			r.ID, r.TaskID, r.ParentRunID, r.ForkedFromSeq, r.Kind, r.Status, r.ResultSubtype, r.ModelID,
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			r.ID, r.TaskID, r.SessionID, r.RuntimeID, r.ParentRunID, r.ForkedFromSeq, r.Kind, r.Status, r.ResultSubtype, r.ModelID,
 			r.PromptProfile, r.PromptHash, r.RoEHash, r.CheckpointID, msPtr(r.ResumeAfter), r.WorldRev,
 			r.BudgetJSON, r.UsageJSON, r.ErrorText, ms(now), ms(now), msPtr(r.EndedAt))
-		return err
+		if err != nil {
+			return err
+		}
+		// A run is the unit that advances a conversation; touch its ordering
+		// timestamp so --continue/daemon startup opens the conversation with the
+		// most recent activity, not the one created last.
+		if r.SessionID != "" {
+			if _, terr := tx.ExecContext(ctx, `UPDATE conversations SET updated_at = ? WHERE id = ?`, ms(now), r.SessionID); terr != nil {
+				return terr
+			}
+		}
+		return nil
 	})
 	return r, err
 }
 
 func (s *Store) GetRun(ctx context.Context, runID string) (Run, error) {
-	row := s.ReadDB().QueryRowContext(ctx, `SELECT id, task_id, parent_run_id, forked_from_seq, kind, status,
-		result_subtype, model_id, prompt_profile, prompt_hash, roe_hash, checkpoint_id, resume_after,
-		world_rev, budget_json, usage_json, error_text, created_at, updated_at, ended_at
+	row := s.ReadDB().QueryRowContext(ctx, `SELECT `+runSelectColumns+`
 		FROM runs WHERE id = ?`, strings.TrimSpace(runID))
 	r, err := scanRun(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -255,10 +274,7 @@ func (s *Store) GetRun(ctx context.Context, runID string) (Run, error) {
 
 func (s *Store) LatestRun(ctx context.Context, taskID string) (Run, error) {
 	t := strings.TrimSpace(taskID)
-	baseSelect := `SELECT id, task_id, parent_run_id, forked_from_seq, kind, status,
-		result_subtype, model_id, prompt_profile, prompt_hash, roe_hash, checkpoint_id, resume_after,
-		world_rev, budget_json, usage_json, error_text, created_at, updated_at, ended_at
-		FROM runs`
+	baseSelect := `SELECT ` + runSelectColumns + ` FROM runs`
 	// Prefer top-level main session runs so crash recovery (`--resume`) and `/why`
 	// never accidentally pick a completed sub-agent or DAG branch worker run.
 	mainQuery := baseSelect + ` WHERE kind = ?`
@@ -296,9 +312,7 @@ func (s *Store) ListChildRuns(ctx context.Context, parentRunID string) ([]Run, e
 	if parentRunID == "" {
 		return nil, nil
 	}
-	rows, err := s.ReadDB().QueryContext(ctx, `SELECT id, task_id, parent_run_id, forked_from_seq, kind, status,
-		result_subtype, model_id, prompt_profile, prompt_hash, roe_hash, checkpoint_id, resume_after,
-		world_rev, budget_json, usage_json, error_text, created_at, updated_at, ended_at
+	rows, err := s.ReadDB().QueryContext(ctx, `SELECT `+runSelectColumns+`
 		FROM runs WHERE parent_run_id = ? ORDER BY created_at ASC, id ASC`, parentRunID)
 	if err != nil {
 		return nil, err
@@ -362,10 +376,7 @@ func (s *Store) ListRuns(ctx context.Context, taskID string, limit int) ([]Run, 
 // lifecycle status. Empty filters keep the previous ListRuns behavior.
 func (s *Store) ListRunsFiltered(ctx context.Context, taskID, status string, limit int) ([]Run, error) {
 	limit = clampLimit(limit, 100)
-	query := `SELECT id, task_id, parent_run_id, forked_from_seq, kind, status,
-		result_subtype, model_id, prompt_profile, prompt_hash, roe_hash, checkpoint_id, resume_after,
-		world_rev, budget_json, usage_json, error_text, created_at, updated_at, ended_at
-		FROM runs`
+	query := `SELECT ` + runSelectColumns + ` FROM runs`
 	var args []any
 	var clauses []string
 	if t := strings.TrimSpace(taskID); t != "" {
@@ -379,7 +390,7 @@ func (s *Store) ListRunsFiltered(ctx context.Context, taskID, status string, lim
 	if len(clauses) > 0 {
 		query += ` WHERE ` + strings.Join(clauses, ` AND `)
 	}
-	query += ` ORDER BY updated_at DESC, created_at DESC LIMIT ?`
+	query += ` ORDER BY updated_at DESC, created_at DESC, rowid DESC LIMIT ?`
 	args = append(args, limit)
 	rows, err := s.ReadDB().QueryContext(ctx, query, args...)
 	if err != nil {
@@ -429,7 +440,7 @@ func (s *Store) UpdateRunStatus(ctx context.Context, runID, status, resultSubtyp
 func scanRun(sc scanner) (Run, error) {
 	var r Run
 	var resumeMS, created, updated, ended int64
-	if err := sc.Scan(&r.ID, &r.TaskID, &r.ParentRunID, &r.ForkedFromSeq, &r.Kind, &r.Status,
+	if err := sc.Scan(&r.ID, &r.TaskID, &r.SessionID, &r.RuntimeID, &r.ParentRunID, &r.ForkedFromSeq, &r.Kind, &r.Status,
 		&r.ResultSubtype, &r.ModelID, &r.PromptProfile, &r.PromptHash, &r.RoEHash, &r.CheckpointID,
 		&resumeMS, &r.WorldRev, &r.BudgetJSON, &r.UsageJSON, &r.ErrorText, &created, &updated, &ended); err != nil {
 		return Run{}, err
@@ -1023,6 +1034,29 @@ func (s *Store) ReleaseLease(ctx context.Context, resource, owner string) error 
 			strings.TrimSpace(resource), strings.TrimSpace(owner))
 		return err
 	})
+}
+
+// ReconcileOrphanRuns marks runs left in `running` with no live lease as
+// interrupted. It is called by long-lived coordinators at startup so stale
+// pre-crash/pre-restart runs do not appear as still running in Run history.
+// Runs with an active (unexpired) lease are left untouched.
+func (s *Store) ReconcileOrphanRuns(ctx context.Context, now time.Time) (int, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE runs
+		SET status = ?, result_subtype = ?, error_text = ?, ended_at = ?, updated_at = ?
+		WHERE status = ? AND NOT EXISTS (
+			SELECT 1 FROM leases l
+			WHERE l.resource = 'run:' || runs.id AND l.expires_at > ?
+		)`,
+		RunStatusInterrupted, "interrupted", "orphaned run: no active lease", ms(now), ms(now),
+		RunStatusRunning, ms(now))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
 
 // isDeadLocalLeaseOwner detects leases formatted as "pid:<N>:..." whose local OS

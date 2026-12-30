@@ -396,8 +396,8 @@ export function BrowserRecordingPlayer({
         {title}
         <p className="faint small browser-panel-hint browser-recording-unavailable" role="status">
           {t(
-            "远程会话不支持录屏回放（录制不可用）：页面运行在 Fleet 节点上，本地不录制、不缓存也不代理视频帧。",
-            "Recording is not available for remote sessions: the page runs on a Fleet node, so no frames are recorded, cached or proxied locally."
+            "远程会话不支持录屏回放（录制不可用）：页面运行在远程运行节点上，本地不录制、不缓存也不代理视频帧。",
+            "Recording is not available for remote sessions: the page runs on a remote runtime, so no frames are recorded, cached or proxied locally."
           )}
         </p>
       </section>

@@ -232,6 +232,10 @@ func New(cfg Config) (*Server, error) {
 	mux.HandleFunc("/api/v1/evidence", s.withAuth(s.handleEvidence))
 	mux.HandleFunc("/api/v1/evidence/", s.withAuth(s.handleEvidenceSubroutes))
 	mux.HandleFunc("/api/v1/sessions/", s.withAuth(s.handleSessionSubroutes))
+	mux.HandleFunc("/api/v1/conversations", s.withAuth(s.handleConversations))
+	mux.HandleFunc("/api/v1/conversations/", s.withAuth(s.handleConversationSubroutes))
+	mux.HandleFunc("/api/v1/runs", s.withAuth(s.handleRuns))
+	mux.HandleFunc("/api/v1/runs/", s.withAuth(s.handleRunSubroutes))
 	mux.HandleFunc("/api/v1/artifacts/", s.withAuth(s.handleArtifactSubroutes))
 	mux.HandleFunc("/api/v1/approvals", s.withAuth(s.handleApprovals))
 	mux.HandleFunc("/api/v1/approvals/", s.withAuth(s.handleApprovalDecide))
@@ -241,6 +245,7 @@ func New(cfg Config) (*Server, error) {
 	mux.HandleFunc("/api/v1/runtimes/tokens/", s.withAuth(s.handleRuntimeTokenDelete))
 	mux.HandleFunc("/api/v1/cli/state", s.withAuth(s.handleCLIState))
 	mux.HandleFunc("/api/v1/cli/prompt", s.withAuth(s.handleCLIPrompt))
+	mux.HandleFunc("/api/v1/cli/conversation", s.withAuth(s.handleCLIConversation))
 	mux.HandleFunc("/api/v1/cli/interrupt", s.withAuth(s.handleCLIInterrupt))
 	mux.HandleFunc("/api/v1/cli/approve", s.withAuth(s.handleCLIApprove))
 	mux.HandleFunc("/api/v1/webhook/command", s.withAuth(s.handleInboundWebhookCommand))
@@ -840,6 +845,7 @@ func (s *Server) allCLISnapshots() []CLISnapshot {
 		if snap.RuntimeName == "" {
 			snap.RuntimeName = "local-cli"
 		}
+		s.applyConversationToSnapshot(&snap)
 		out = append(out, snap)
 	}
 	if s.runtimeHub != nil {
@@ -1896,8 +1902,21 @@ func (s *Server) handleCLIState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sendPromptToCLI(ctx context.Context, runtimeID, taskRef, promptText string) error {
+	return s.sendPromptToCLIWithConversation(ctx, runtimeID, taskRef, promptText, "")
+}
+
+// sendPromptToCLIWithConversation optionally switches the embedded (or pinned
+// local) conversation before submitting the prompt. Remote runtimes receive the
+// conversation ID on the command frame so their own controller can switch.
+func (s *Server) sendPromptToCLIWithConversation(ctx context.Context, runtimeID, taskRef, promptText, conversationID string) error {
 	runtimeID = strings.TrimSpace(runtimeID)
+	conversationID = strings.TrimSpace(conversationID)
 	if s.isLocalLiveRuntime(runtimeID) {
+		if conversationID != "" {
+			if err := s.switchLocalConversation(ctx, conversationID, true); err != nil {
+				return err
+			}
+		}
 		_, err := s.cfg.LiveController.SubmitPrompt(ctx, taskRef, promptText)
 		return err
 	}
@@ -1910,6 +1929,11 @@ func (s *Server) sendPromptToCLI(ctx context.Context, runtimeID, taskRef, prompt
 			node := cr.node
 			cr.mu.RUnlock()
 			if strings.TrimSpace(node.Model) == "" {
+				if conversationID != "" {
+					if err := s.switchLocalConversation(ctx, conversationID, true); err != nil {
+						return err
+					}
+				}
 				pinnedPrompt := fmt.Sprintf("[Target Fleet Node: @%s (id=%s)] %s", firstStr(node.Name, node.ID), node.ID, promptText)
 				_, err := s.cfg.LiveController.SubmitPrompt(ctx, taskRef, pinnedPrompt)
 				return err
@@ -1918,9 +1942,10 @@ func (s *Server) sendPromptToCLI(ctx context.Context, runtimeID, taskRef, prompt
 	}
 	if s.runtimeHub != nil {
 		return s.runtimeHub.DispatchCommand(ctx, runtimeID, RuntimeCommand{
-			Action:  "prompt",
-			TaskRef: taskRef,
-			Prompt:  promptText,
+			Action:         "prompt",
+			TaskRef:        taskRef,
+			Prompt:         promptText,
+			ConversationID: conversationID,
 		})
 	}
 	return errors.New("no connected CLI runtime")
@@ -1932,9 +1957,10 @@ func (s *Server) handleCLIPrompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		RuntimeID string `json:"runtimeId"`
-		TaskID    string `json:"taskId"`
-		Prompt    string `json:"prompt"`
+		RuntimeID      string `json:"runtimeId"`
+		TaskID         string `json:"taskId"`
+		Prompt         string `json:"prompt"`
+		ConversationID string `json:"conversationId"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -1944,7 +1970,7 @@ func (s *Server) handleCLIPrompt(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prompt is required"})
 		return
 	}
-	if err := s.sendPromptToCLI(r.Context(), body.RuntimeID, body.TaskID, body.Prompt); err != nil {
+	if err := s.sendPromptToCLIWithConversation(r.Context(), body.RuntimeID, body.TaskID, body.Prompt, body.ConversationID); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}

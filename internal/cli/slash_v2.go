@@ -148,8 +148,8 @@ func (a *App) runsCommand(_ []string) string {
 		if strings.TrimSpace(r.ParentRunID) != "" {
 			parentSuffix = "  parent=" + r.ParentRunID
 		}
-		fmt.Fprintf(&b, "- %s  kind=%s  status=%s  subtype=%s  model=%s  task=%s%s  updated=%s\n",
-			r.ID, kind, r.Status, sub, r.ModelID, emptyDash(r.TaskID), parentSuffix, r.UpdatedAt.Format("2006-01-02 15:04:05"))
+		fmt.Fprintf(&b, "- %s  kind=%s  status=%s  subtype=%s  model=%s  task=%s  session=%s%s  updated=%s\n",
+			r.ID, kind, r.Status, sub, r.ModelID, emptyDash(r.TaskID), emptyDash(r.SessionID), parentSuffix, r.UpdatedAt.Format("2006-01-02 15:04:05"))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

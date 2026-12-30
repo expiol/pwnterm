@@ -85,6 +85,8 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
   Live CLI; see [LOCAL-NODE.md](LOCAL-NODE.md).
 - Live CLI and terminal CLI now share the durable `RunEvent` transcript source;
   see [TRANSCRIPT-UNIFICATION.md](TRANSCRIPT-UNIFICATION.md).
+- v3.12.0 adds durable Conversations (Sessions), a Run Console, run history and
+  engagement/session/run navigation; see [SESSION-MODEL.md](SESSION-MODEL.md).
 - SSH is key-only (`PasswordAuthentication no`, root `without-password`).
 - `safety.log`: no new alerts; no SRC queue is auto-started.
 

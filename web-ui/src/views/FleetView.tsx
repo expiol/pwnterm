@@ -1,5 +1,6 @@
 import type { RelayAuditRecord, RuntimeNode } from "../types";
 import { cx, formatBytes, fullTime, timeAgo } from "../lib/format";
+import { isLocalRuntime, isStatelessDrone } from "../lib/console";
 import { useListQuery, useWorkspace } from "../lib/workspace";
 import { Icon } from "../components/Icon";
 import { normalizeNodeRole, roleLabel, RolePill } from "../components/NodeBadge";
@@ -39,7 +40,7 @@ export function FleetView({
       <div className="toolbar">
         <div className="fleet-kpis">
           <span className="fleet-kpi">
-            <strong>{onlineNodes.length}</strong> / {runtimes.length} {t("在线机器", "online nodes")}
+            <strong>{onlineNodes.length}</strong> / {runtimes.length} {t("在线运行节点", "online runtimes")}
           </span>
           <span className="fleet-kpi">
             <strong>{relayNodes.length}</strong> {t("跳板网关", "relays")}
@@ -51,22 +52,22 @@ export function FleetView({
         <span className="toolbar-spacer" />
         <button className="btn btn-primary" onClick={onConnect}>
           <Icon name="plus" size={14} />
-          {t("SSH / Token 接入机器", "Connect machine")}
+          {t("SSH / Token 接入运行节点", "Connect runtime")}
         </button>
       </div>
 
       {runtimes.length === 0 ? (
         <EmptyState
           icon="server"
-          title={t("尚未接入远程机器", "No machines enrolled yet")}
+          title={t("尚未接入运行节点", "No runtimes enrolled yet")}
           hint={t(
-            "通过 SSH 一键拉起零密钥 pwnterm drone（0 开放端口），或签发可吊销的 pwn_rt_ 凭证接入侦察机、验证机与内网跳板机。",
-            "Enroll a zero-key pwnterm drone over SSH (0 open ports) or mint a revocable pwn_rt_ token for recon hosts, verifiers, and internal relays."
+            "通过 SSH 一键拉起零密钥 pwnterm drone（0 开放端口），或签发可吊销的 pwn_rt_ 凭证接入侦察机、验证机与内网跳板机。本机控制台会自动出现。",
+            "Enroll a zero-key pwnterm drone over SSH (0 open ports) or mint a revocable pwn_rt_ token for recon hosts, verifiers, and internal relays. The local console appears automatically."
           )}
           action={
             <button className="btn btn-primary" onClick={onConnect}>
               <Icon name="plug" size={14} />
-              {t("接入第一台机器", "Connect first machine")}
+              {t("接入第一个运行节点", "Connect first runtime")}
             </button>
           }
         />
@@ -74,7 +75,8 @@ export function FleetView({
         <div className="fleet-body">
           <div className="fleet-grid">
             {runtimes.map((rt) => {
-              const isLocal = rt.transport === "local" || normalizeNodeRole(rt.role) === "brain";
+              const isLocal = isLocalRuntime(rt);
+              const stateless = isStatelessDrone(rt);
               const isPinned = pinnedRuntimeIds.includes(rt.id);
               const candidateRelays = relayNodes.filter((r) => r.id !== rt.id);
               return (
@@ -165,18 +167,44 @@ export function FleetView({
                   )}
 
                   <div className="fleet-card-foot">
-                    <button className="btn btn-sm" onClick={() => onOpenCli(rt.id)}>
-                      <Icon name="terminal" size={12} />
-                      <span>{t("实时 CLI", "Live CLI")}</span>
-                    </button>
-                    <button
-                      className={cx("btn btn-sm", isPinned && "btn-active")}
-                      onClick={() => togglePinRuntime(rt.id)}
-                      title={t("加入实时 CLI 多机分屏", "Pin to multi-node split CLI")}
-                    >
-                      <Icon name="grid" size={12} />
-                      <span>{isPinned ? t("已固定分屏", "Pinned") : t("分屏监控", "Pin split")}</span>
-                    </button>
+                    {stateless ? (
+                      <span
+                        className="fleet-proxy-hint"
+                        title={t(
+                          "该节点无密钥：不提供独立实时流，指令由本机控制台代执行并归档。",
+                          "This node has no key: no standalone live stream; the local console executes and archives prompts."
+                        )}
+                      >
+                        <Icon name="alert" size={12} />
+                        <span>{t("由本机代执行", "Runs via local console")}</span>
+                      </span>
+                    ) : rt.status === "offline" ? (
+                      <span
+                        className="fleet-proxy-hint"
+                        title={t(
+                          "节点离线：重新连接后才能打开运行控制台。",
+                          "This runtime is offline: reconnect before opening its Run Console."
+                        )}
+                      >
+                        <Icon name="alert" size={12} />
+                        <span>{t("离线 — 重新连接后可打开运行控制台", "Offline — reconnect to open its console")}</span>
+                      </span>
+                    ) : (
+                      <>
+                        <button className="btn btn-sm" onClick={() => onOpenCli(rt.id)}>
+                          <Icon name="terminal" size={12} />
+                          <span>{isLocal ? t("本机控制台", "Local console") : t("运行控制台", "Run console")}</span>
+                        </button>
+                        <button
+                          className={cx("btn btn-sm", isPinned && "btn-active")}
+                          onClick={() => togglePinRuntime(rt.id)}
+                          title={t("加入运行控制台多机分屏", "Pin to multi-node split console")}
+                        >
+                          <Icon name="grid" size={12} />
+                          <span>{isPinned ? t("已固定分屏", "Pinned") : t("分屏监控", "Pin split")}</span>
+                        </button>
+                      </>
+                    )}
                     <span className="spacer" />
                     <span className="faint small" title={fullTime(rt.lastSeenAt)}>
                       {timeAgo(rt.lastSeenAt, lang)}

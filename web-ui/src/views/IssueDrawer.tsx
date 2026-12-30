@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { getApiBase } from "../api";
 import type { AgentRun, BoardColumn, Hypothesis, LiveTurnEntry, TaskComment, TaskDetailResponse } from "../types";
 import { COL_LABELS, COLUMNS } from "../lib/i18n";
@@ -24,12 +24,12 @@ import {
   Tabs,
   type Tone,
 } from "../components/ui";
-import { CliComposer } from "./CliView";
+import { DispatchRunModal } from "./DispatchRunModal";
 import { AgentRunList, runMatchesIssue } from "./AgentRuns";
 import { FindingDetail } from "./FindingDetail";
-import { LiveEntry } from "./LiveEntry";
+import { RunHistoryPanel, TaskRunsTab } from "./RunHistoryPanel";
 
-type DrawerTab = "activity" | "assets" | "findings" | "evidence" | "graph" | "agents" | "cli";
+type DrawerTab = "activity" | "assets" | "findings" | "evidence" | "graph" | "agents" | "runs";
 
 export function IssueDrawer({
   onOpenTopology,
@@ -49,12 +49,25 @@ export function IssueDrawer({
     issueError,
     closeIssue,
     moveIssue,
-    runIssueOnCLI,
     refreshAll,
+    activeSnap,
   } = useWorkspace();
   const [tab, setTab] = useState<DrawerTab>("activity");
+  const [dispatchOpen, setDispatchOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyRunId, setHistoryRunId] = useState("");
 
   const key = d ? issueRef(d.task) : activeIssueKey;
+  // Run-history / dispatch dialogs belong to the issue they were opened for.
+  useEffect(() => {
+    setDispatchOpen(false);
+    setHistoryOpen(false);
+    setHistoryRunId("");
+  }, [key]);
+  const currentRunId =
+    d && activeSnap && (activeSnap.activeTaskId === d.task.id || activeSnap.activeIssueKey === issueRef(d.task))
+      ? activeSnap.runId
+      : undefined;
   const allEntries: LiveTurnEntry[] = (board?.cliSnapshots || []).flatMap((snap) => snap.transcript || []);
   const issueRuns: AgentRun[] = d ? allAgentRuns.filter((run) => runMatchesIssue(run, issueRef(d.task), d.task.id)) : [];
   const issueEntries = d
@@ -66,7 +79,8 @@ export function IssueDrawer({
     : [];
 
   return (
-    <Drawer label={`${key} ${d?.task.name || ""}`} onClose={closeIssue}>
+    <>
+      <Drawer label={`${key} ${d?.task.name || ""}`} onClose={closeIssue}>
       <div className="drawer-head">
         <div className="drawer-crumbs">
           <span className="issue-key">{key}</span>
@@ -98,9 +112,13 @@ export function IssueDrawer({
                   <span>{t("探索图谱", "Exploration")}</span>
                 </button>
               )}
-              <button className="btn btn-sm" onClick={() => void runIssueOnCLI(key)}>
+              <button
+                className="btn btn-sm"
+                onClick={() => setDispatchOpen(true)}
+                title={t("选择运行节点并派发一次运行", "Choose a runtime and dispatch a run")}
+              >
                 <Icon name="play" size={12} />
-                <span>{t("在 CLI 运行", "Run on CLI")}</span>
+                <span>{t("派发运行", "Dispatch run")}</span>
               </button>
               <a
                 className="btn btn-sm"
@@ -176,7 +194,7 @@ export function IssueDrawer({
               { key: "evidence", label: t("证据", "Evidence"), count: d.evidence.length },
               { key: "graph", label: t("攻击树", "Attack tree"), count: d.hypotheses.length },
               { key: "agents", label: t("子 Agent", "Agents"), count: issueRuns.length },
-              { key: "cli", label: "CLI" },
+              { key: "runs", label: t("运行", "Runs") },
             ]}
           />
           <div className="drawer-body">
@@ -212,12 +230,49 @@ export function IssueDrawer({
                 />
               )}
               {tab === "agents" && <AgentsTab runs={issueRuns} entries={issueEntries} />}
-              {tab === "cli" && <CliTab issueKey={key} taskId={d.task.id} />}
+              {tab === "runs" && (
+                <TaskRunsTab
+                  taskId={d.task.id}
+                  currentRunId={currentRunId}
+                  onOpenRun={(runId) => {
+                    setHistoryRunId(runId);
+                    setHistoryOpen(true);
+                  }}
+                  onDispatch={() => setDispatchOpen(true)}
+                />
+              )}
             </TabPanel>
           </div>
         </>
       )}
-    </Drawer>
+      </Drawer>
+      {d && dispatchOpen && (
+        <DispatchRunModal
+          issueKey={key}
+          taskId={d.task.id}
+          taskName={d.task.name}
+          assigneeRuntime={d.task.assigneeRuntime}
+          onClose={() => setDispatchOpen(false)}
+          onOpenHistory={(runId) => {
+            setDispatchOpen(false);
+            setHistoryRunId(runId);
+            setHistoryOpen(true);
+          }}
+        />
+      )}
+      {d && historyOpen && (
+        <RunHistoryPanel
+          taskId={d.task.id}
+          taskLabel={`${key} · ${d.task.name}`}
+          currentRunId={currentRunId}
+          initialRunId={historyRunId}
+          onClose={() => {
+            setHistoryOpen(false);
+            setHistoryRunId("");
+          }}
+        />
+      )}
+    </>
   );
 }
 
@@ -800,32 +855,6 @@ function AgentsTab({ runs, entries }: { runs: AgentRun[]; entries: LiveTurnEntry
   return (
     <div className="tab-stack">
       <AgentRunList runs={runs} entries={entries} maxSteps={20} />
-    </div>
-  );
-}
-
-function CliTab({ issueKey, taskId }: { issueKey: string; taskId: string }) {
-  const { t, activeSnap } = useWorkspace();
-  const entries = (activeSnap?.transcript || [])
-    .filter(
-      (entry) =>
-        !entry.agentRunId &&
-        ((!!entry.issueKey && entry.issueKey === issueKey) ||
-          (!!entry.taskId && (entry.taskId === taskId || entry.taskId === issueKey)))
-    )
-    .slice(-25);
-  return (
-    <div className="tab-stack">
-      <CliComposer fixedTask={issueKey} />
-      {entries.length === 0 ? (
-        <EmptyState compact icon="terminal" title={t("CLI 暂无输出", "No CLI output yet")} />
-      ) : (
-        <div className="cli-stream inline">
-          {entries.map((e) => (
-            <LiveEntry key={e.id} entry={e} />
-          ))}
-        </div>
-      )}
     </div>
   );
 }

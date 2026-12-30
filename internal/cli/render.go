@@ -280,6 +280,11 @@ func (u *ui) bannerWithDelay(app *App, rowDelay func()) {
 
 	row := func(label, plain, styled string) {
 		label = padRight(label, 9)
+		// "engagement" is longer than the compact label column; keep a
+		// separating space so the value never runs into the label.
+		if utf8.RuneCountInString(label) > 9 {
+			label += " "
+		}
 		limit := inner - utf8.RuneCountInString(label)
 		if limit < 4 {
 			limit = 4
@@ -381,9 +386,17 @@ func (u *ui) bannerWithDelay(app *App, rowDelay func()) {
 			taskPlain += " · scope " + scope
 			taskStyled += u.gray(" · scope ") + scope
 		}
-		row("task", taskPlain, taskStyled)
+		row("engagement", taskPlain, taskStyled)
 	} else {
-		row("scope", "auto", u.gray("auto"))
+		row("engagement", "unscoped, no RoE", u.gray("unscoped, no RoE"))
+	}
+	if sessionLine := app.bannerSessionLine(); sessionLine != "" {
+		row("session", sessionLine, u.cyan(sessionLine))
+	}
+	if runID := strings.TrimSpace(app.currentRunID()); runID != "" {
+		row("run", runID, u.gray(runID))
+	} else {
+		row("run", "none", u.gray("none"))
 	}
 
 	if !needsSetup && endpoint != "" {

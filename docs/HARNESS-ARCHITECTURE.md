@@ -130,6 +130,9 @@ See [P1-EVIDENCE-SUFFICIENCY.md](P1-EVIDENCE-SUFFICIENCY.md).
 - Trace-driven v3.11.0 fixes close the oracle→criteria→GoalGate loop and enforce
   the gate for zero-criteria tasks; see
   [TRACE-DRIVEN-V3.11.md](TRACE-DRIVEN-V3.11.md).
+- v3.12.0 separates Engagement (authorization), Session/Conversation (durable
+  chat), Run (execution) and Runtime (node); see
+  [SESSION-MODEL.md](SESSION-MODEL.md).
 - Planner todolist/plan artifact and loop/stagnation pivot detection.
 - Candidate lessons with trust labels; display-only by default.
 - Coverage frontier over surface × risk × actor with waivers.

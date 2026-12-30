@@ -58,7 +58,7 @@ func TestBannerIsCompactAndMovesNoiseToStatus(t *testing.T) {
 	app := newBannerTestApp(t, "https://api.openai.com/v1")
 	out := renderPlainBanner(t, app)
 
-	for _, want := range []string{"PwnTerm v" + constants.Version, "gpt-4o · openai · guarded · recon", "context", "tokens", "▰", "scope", "auto", "/ commands · /help"} {
+	for _, want := range []string{"PwnTerm v" + constants.Version, "gpt-4o · openai · guarded · recon", "context", "tokens", "▰", "engagement", "unscoped, no RoE", "session", "run", "/ commands · /help"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("compact banner missing %q:\n%s", want, out)
 		}
@@ -82,13 +82,13 @@ func TestBannerShowsCustomEndpointAndTask(t *testing.T) {
 		t.Fatal("task not bound")
 	}
 	out := renderPlainBanner(t, app)
-	for _, want := range []string{"endpoint", "http://127.0.0.1:18080/v1", "task", "PWN-1", "panel.internal"} {
+	for _, want := range []string{"endpoint", "http://127.0.0.1:18080/v1", "engagement", "PWN-1", "panel.internal", "session", "run"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("banner missing %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "scope    auto") || strings.Contains(out, "scope auto") {
-		t.Fatalf("bound task should replace the scope auto row:\n%s", out)
+	if strings.Contains(out, "unscoped, no RoE") {
+		t.Fatalf("bound engagement should replace the unscoped row:\n%s", out)
 	}
 }
 

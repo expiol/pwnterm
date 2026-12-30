@@ -157,7 +157,16 @@ func Open(path string) (*Store, error) {
 	readerDB.SetMaxIdleConns(2)
 	readerDB.SetConnMaxIdleTime(5 * time.Minute)
 
-	return &Store{db: writerDB, readerDB: readerDB, path: absPath}, nil
+	store := &Store{db: writerDB, readerDB: readerDB, path: absPath}
+	// Re-run the idempotent legacy backfill on every open so runs created by
+	// older code paths (or after a failed partial migration) still get a
+	// durable conversation. Existing session bindings are left untouched.
+	if err := store.BackfillLegacyConversations(context.Background()); err != nil {
+		_ = readerDB.Close()
+		_ = writerDB.Close()
+		return nil, err
+	}
+	return store, nil
 }
 
 // securePlatformFiles tightens the SQLite database and its WAL/SHM sidecars to
@@ -2984,11 +2993,42 @@ func (s *Store) ListActivity(ctx context.Context, taskID string, afterSeq int64,
 	return filtered, nil
 }
 
-// TaskForSession resolves the task bound to a chat session.
+// TaskForSession resolves the task bound to a chat session. The primary path
+// is the legacy tasks.session_id pointer; when no task points at sessionID we
+// fall back to a conversation row's task_id for compatibility with the
+// Conversation/Session model. It must not be used as the primary authorization
+// path for new code.
 func (s *Store) TaskForSession(ctx context.Context, sessionID string) (Task, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return Task{}, ErrNotFound
+	}
 	row := s.db.QueryRowContext(ctx, `SELECT `+taskSelectColumns+`
 		FROM tasks WHERE session_id = ? ORDER BY created_at DESC LIMIT 1`, sessionID)
 	task, err := scanTask(row)
+	if err == nil {
+		return task, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Task{}, err
+	}
+	// Compatibility fallback: sessionID may be a durable conversation ID whose
+	// task binding lives on conversations.task_id.
+	var taskID string
+	if cerr := s.db.QueryRowContext(ctx,
+		`SELECT task_id FROM conversations WHERE id = ?`, sessionID).Scan(&taskID); cerr != nil {
+		if errors.Is(cerr, sql.ErrNoRows) {
+			return Task{}, ErrNotFound
+		}
+		return Task{}, cerr
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return Task{}, ErrNotFound
+	}
+	row = s.db.QueryRowContext(ctx, `SELECT `+taskSelectColumns+`
+		FROM tasks WHERE id = ? LIMIT 1`, taskID)
+	task, err = scanTask(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, ErrNotFound
 	}

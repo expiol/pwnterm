@@ -37,6 +37,10 @@ var slashCommandDefs = []slashCommandDef{
 	{Name: "board", Summary: "show live attack-graph situation board and egress stats"},
 	{Name: "permissions", Summary: "switch tool approval mode", HasArgs: true},
 	{Name: "task", Summary: "view or switch saved engagement tasks (auto-created via chat)", HasArgs: true},
+	{Name: "engagement", Summary: "switch engagements (alias of /task)", HasArgs: true, Hidden: true},
+	{Name: "sessions", Summary: "list saved sessions and pick one to open", HasArgs: true},
+	{Name: "session", Summary: "open, create, rename or fork the durable chat session", HasArgs: true},
+	{Name: "new", Summary: "start a new session (use /new --fork to branch the current chat)"},
 	{Name: "finding", Summary: "list or inspect findings"},
 	{Name: "tools", Summary: "browse or install embedded red-team tool adapters", HasArgs: true},
 	{Name: "report", Summary: "export markdown or html report (or ask in chat)", HasArgs: true},
@@ -82,13 +86,26 @@ func (a *App) slashMenu(line string) []slashMenuItem {
 	parts := strings.SplitN(raw, " ", 2)
 	cmd := strings.ToLower(parts[0])
 	rest := strings.TrimSpace(parts[1])
-	if (cmd == "task" || cmd == "tasks") && strings.Contains(raw, " ") && rest != "" {
+	if (cmd == "task" || cmd == "tasks" || cmd == "engagement" || cmd == "engagements") && strings.Contains(raw, " ") && rest != "" {
 		fields := strings.Fields(rest)
 		if len(fields) == 1 && strings.HasSuffix(raw, " ") {
 			return a.taskArgItems(strings.ToLower(fields[0]), "")
 		}
 		if len(fields) == 2 {
 			return a.taskArgItems(strings.ToLower(fields[0]), strings.ToLower(fields[1]))
+		}
+		return nil
+	}
+	if (cmd == "sessions" || cmd == "session") && strings.Contains(raw, " ") {
+		fields := strings.Fields(rest)
+		if cmd == "sessions" {
+			return a.sessionsArgItems("")
+		}
+		if len(fields) == 0 {
+			return a.sessionArgItems("")
+		}
+		if len(fields) == 1 {
+			return a.sessionArgItems(strings.ToLower(fields[0]))
 		}
 		return nil
 	}
@@ -132,6 +149,57 @@ func (a *App) taskArgItems(action, prefix string) []slashMenuItem {
 		})
 	}
 	return items
+}
+
+// sessionsArgItems exposes durable conversations for `/sessions` and
+// `/session open <id>` so selection works from the palette.
+func (a *App) sessionsArgItems(prefix string) []slashMenuItem {
+	if a.platform == nil || a.platform.Store() == nil {
+		return nil
+	}
+	convs, err := a.listSessions(context.Background())
+	if err != nil {
+		return nil
+	}
+	items := make([]slashMenuItem, 0, len(convs))
+	for _, conv := range convs {
+		title := strings.TrimSpace(conv.Title)
+		if title == "" {
+			title = "(untitled)"
+		}
+		haystack := strings.ToLower(conv.ID + " " + title)
+		if prefix != "" && !strings.HasPrefix(haystack, prefix) && !strings.Contains(haystack, prefix) {
+			continue
+		}
+		detail := "session · task=" + emptyDash(conv.TaskID)
+		if conv.ID == a.currentConversationID() {
+			detail = "active · " + detail
+		}
+		items = append(items, slashMenuItem{
+			Value:  conv.ID,
+			Label:  title + " · " + conv.ID,
+			Detail: detail,
+			Insert: "/session open " + conv.ID,
+			Submit: true,
+		})
+	}
+	return items
+}
+
+func (a *App) sessionArgItems(action string) []slashMenuItem {
+	switch action {
+	case "":
+		return []slashMenuItem{
+			{Value: "open", Label: "open", Detail: "open an existing session", Insert: "/session open "},
+			{Value: "new", Label: "new", Detail: "start a new session under the current engagement", Insert: "/session new "},
+			{Value: "rename", Label: "rename", Detail: "rename the current session", Insert: "/session rename "},
+			{Value: "fork", Label: "fork", Detail: "branch the current session into a new one", Insert: "/session fork "},
+			{Value: "show", Label: "show", Detail: "show the current session", Insert: "/session show", Submit: true},
+		}
+	case "open":
+		return a.sessionsArgItems("")
+	}
+	return nil
 }
 
 func slashTopItems(prefix string) []slashMenuItem {
@@ -264,12 +332,16 @@ func (a *App) slashArgItems(cmd, prefix string) []slashMenuItem {
 			}
 			add(name, detail, "/profile "+name, true)
 		}
-	case "task", "tasks":
+	case "task", "tasks", "engagement", "engagements":
 		add("list", "list engagement tasks", "/task list", true)
 		add("show", "show one task and its scope", "/task show ", false)
 		add("use", "bind an existing task to this session", "/task use ", false)
 		add("create", "create and bind a new task", "/task create ", false)
 		add("scope", "add or set authorized scope entries", "/task scope ", false)
+	case "sessions":
+		return a.sessionsArgItems(prefix)
+	case "session":
+		return a.sessionArgItems(prefix)
 	case "tools", "tool", "catalog":
 		add("list", "list adapter packs", "/tools list", true)
 		add("search", "search adapter packs", "/tools search ", false)

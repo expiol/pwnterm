@@ -54,15 +54,16 @@ type RuntimeFrame struct {
 
 // RuntimeCommand is sent from the Coordinator/Hub down to a specific connected CLI or Drone runtime.
 type RuntimeCommand struct {
-	Action        string          `json:"action"` // prompt | interrupt | approve | run_task | exec | http_request | session_* | listener_* | probe_profile
-	TaskRef       string          `json:"taskRef,omitempty"`
-	Prompt        string          `json:"prompt,omitempty"`
-	PromptID      string          `json:"promptId,omitempty"`
-	Choice        string          `json:"choice,omitempty"` // y | a | n
-	ModifiedInput string          `json:"modifiedInput,omitempty"`
-	Task          *platform.Task  `json:"task,omitempty"`
-	Payload       json.RawMessage `json:"payload,omitempty"`
-	TimeoutMS     int64           `json:"timeoutMs,omitempty"`
+	Action         string          `json:"action"` // prompt | conversation | interrupt | approve | run_task | exec | http_request | session_* | listener_* | probe_profile
+	TaskRef        string          `json:"taskRef,omitempty"`
+	Prompt         string          `json:"prompt,omitempty"`
+	ConversationID string          `json:"conversationId,omitempty"`
+	PromptID       string          `json:"promptId,omitempty"`
+	Choice         string          `json:"choice,omitempty"` // y | a | n
+	ModifiedInput  string          `json:"modifiedInput,omitempty"`
+	Task           *platform.Task  `json:"task,omitempty"`
+	Payload        json.RawMessage `json:"payload,omitempty"`
+	TimeoutMS      int64           `json:"timeoutMs,omitempty"`
 }
 
 // RuntimeTransport abstracts frame I/O so WebSocket connections and zero-port
@@ -1058,8 +1059,29 @@ func (rc *RuntimeClient) executeCommand(cmd RuntimeCommand) error {
 	}
 	switch cmd.Action {
 	case "prompt":
+		if cid := strings.TrimSpace(cmd.ConversationID); cid != "" {
+			cc, ok := rc.cfg.Controller.(ConversationController)
+			if !ok {
+				return errors.New("connected runtime does not support conversation switching")
+			}
+			if strings.TrimSpace(cc.CurrentConversationID()) != cid {
+				if err := cc.OpenConversation(rc.ctx, cid); err != nil {
+					return err
+				}
+			}
+		}
 		_, err := rc.cfg.Controller.SubmitPrompt(rc.ctx, cmd.TaskRef, cmd.Prompt)
 		return err
+	case "conversation":
+		cid := strings.TrimSpace(cmd.ConversationID)
+		if cid == "" {
+			return errors.New("conversationId is required")
+		}
+		cc, ok := rc.cfg.Controller.(ConversationController)
+		if !ok {
+			return errors.New("connected runtime does not support conversation switching")
+		}
+		return cc.OpenConversation(rc.ctx, cid)
 	case "run_task":
 		if cmd.Task != nil && rc.cfg.Platform != nil {
 			_, _ = rc.cfg.Platform.Store().ImportTaskSyncBundle(rc.ctx, platform.TaskSyncBundle{Task: *cmd.Task})

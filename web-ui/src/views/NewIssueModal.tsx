@@ -78,9 +78,9 @@ export function NewIssueModal({ onClose, initialCol = "todo" }: { onClose: () =>
           <Field label={t("父任务", "Parent")}>
             <input className="input mono" placeholder="PWN-1" value={parent} onChange={(e) => setParent(e.target.value)} />
           </Field>
-          <Field label={t("CLI 节点", "Runtime")}>
+          <Field label={t("运行节点", "Runtime")}>
             <select className="select" value={runtime} onChange={(e) => setRuntime(e.target.value)}>
-              <option value="">{t("默认 CLI", "Default CLI")}</option>
+              <option value="">{t("默认运行节点", "Default runtime")}</option>
               {(board?.runtimes || []).map((rt) => (
                 <option key={rt.id} value={rt.id}>
                   {rt.name} ({rt.status})
@@ -92,7 +92,7 @@ export function NewIssueModal({ onClose, initialCol = "todo" }: { onClose: () =>
         <div className="form-foot">
           <label className="check">
             <input type="checkbox" checked={autoRun} onChange={(e) => setAutoRun(e.target.checked)} />
-            {t("创建后立即在 CLI 运行", "Start on CLI right away")}
+            {t("创建后立即派发运行", "Dispatch a run right away")}
           </label>
           <span className="spacer" />
           <button type="button" className="btn" onClick={onClose}>

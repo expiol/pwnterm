@@ -96,7 +96,7 @@ export function RuntimeModal({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal
-      title={t("接入机群节点", "Connect a Fleet Machine")}
+      title={t("接入运行节点", "Connect a Runtime")}
       onClose={onClose}
       width={600}
       footer={
@@ -142,7 +142,7 @@ export function RuntimeModal({ onClose }: { onClose: () => void }) {
             <Field label={t("节点代号 (用于 @点名)", "Node alias (for @mention)")}>
               <input className="input mono" placeholder="recon-vps" value={sshName} onChange={(e) => setSshName(e.target.value)} />
             </Field>
-            <Field label={t("机器角色", "Functional role")}>
+            <Field label={t("节点角色", "Node role")}>
               <select className="select" value={sshRole} onChange={(e) => setSshRole(e.target.value)}>
                 {ROLES.map((r) => (
                   <option key={r} value={r}>
@@ -177,7 +177,7 @@ export function RuntimeModal({ onClose }: { onClose: () => void }) {
           <div className="row-end">
             <button type="submit" className="btn btn-primary" disabled={busy || !sshTarget.trim()}>
               <Icon name="plug" size={14} />
-              {busy ? t("正在通过 SSH 探测并接入…", "Connecting via SSH…") : t("一键接入机器", "Enroll SSH Machine")}
+              {busy ? t("正在通过 SSH 探测并接入…", "Connecting via SSH…") : t("一键接入运行节点", "Enroll SSH runtime")}
             </button>
           </div>
         </form>

@@ -570,7 +570,7 @@ export function ExplorationGraph({
           icon="topology"
           title={t("探索图谱仅支持单个任务", "Exploration graph needs a single task")}
           hint={t(
-            "请先在任务选择器中选择一个行动任务。全局机群视图不提供探索图谱。",
+            "请先在任务选择器中选择一个行动任务。全局运行节点视图不提供探索图谱。",
             "Pick an engagement in the task selector first; the global fleet view has no exploration graph."
           )}
         />

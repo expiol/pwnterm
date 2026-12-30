@@ -19,14 +19,15 @@ func TestV18MigrationPluginTaskFieldsAndC2Actions(t *testing.T) {
 	}
 	defer store.Close()
 
-	// Latest migration is v19 (v18 plugin fields + c2_actions, v19 the C2
-	// broker (task_id, action_id) idempotency index) and the new columns exist.
+	// Latest migration is v23 (v18 plugin fields + c2_actions, v19 the C2
+	// broker (task_id, action_id) idempotency index, v23 conversations) and the
+	// new columns exist.
 	var maxVersion int
 	if err := store.ReadDB().QueryRowContext(ctx, `SELECT MAX(version) FROM platform_migrations`).Scan(&maxVersion); err != nil {
 		t.Fatalf("read max migration: %v", err)
 	}
-	if maxVersion != 22 {
-		t.Fatalf("max migration version = %d, want 22", maxVersion)
+	if maxVersion != 23 {
+		t.Fatalf("max migration version = %d, want 23", maxVersion)
 	}
 	for _, col := range []string{"allowed_plugins_json", "report_plugin_id"} {
 		var count int

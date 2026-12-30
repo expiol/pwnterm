@@ -1,25 +1,42 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { CLISnapshot, LiveTurnEntry, RuntimeNode } from "../types";
+import type { CLISnapshot, LiveTurnEntry, RuntimeNode, Run } from "../types";
 import { cx } from "../lib/format";
-import { useWorkspace } from "../lib/workspace";
+import { isStatelessDrone, resolveEngagementBinding, type EngagementBinding } from "../lib/console";
+import { patchSearchParams, readConsoleUrl, type ConsoleUrlState } from "../lib/consoleUrl";
+import { useListQuery, useWorkspace } from "../lib/workspace";
 import { Icon } from "../components/Icon";
 import { NodeBadge, normalizeNodeRole, RolePill } from "../components/NodeBadge";
 import { EmptyState, ErrorState, Pill, Segmented, Skeleton } from "../components/ui";
 import { AgentRunList, agentRunsByRuntime, splitPaneEntries } from "./AgentRuns";
 import { ApprovalBanners } from "./ApprovalBanners";
+import { ConsoleContextBar } from "./ConsoleContextBar";
 import { LiveEntry } from "./LiveEntry";
+import { RunHistoryPanel } from "./RunHistoryPanel";
+import { RunTag, TranscriptRunGroups } from "./RunGroups";
+import { SessionModal } from "./SessionModal";
+import { TaskSwitchModal } from "./TaskSwitchModal";
 
 type CliLayoutMode = "single" | "split" | "unified";
 
-/** Prompt box that drives the Coordinator or selected runtime, with @node mention autocomplete & via relay selector. */
-export function CliComposer({ fixedTask, autoFocus }: { fixedTask?: string; autoFocus?: boolean }) {
-  const { t, board, activeSnap, sendCLIPrompt } = useWorkspace();
+/**
+ * Prompt box that drives the selected runtime. The engagement and session are
+ * chosen in the page-level context bar above, never in the composer itself.
+ */
+export function CliComposer({
+  snap,
+  binding,
+  autoFocus,
+}: {
+  snap: CLISnapshot;
+  binding: EngagementBinding;
+  autoFocus?: boolean;
+}) {
+  const { t, board, sendCLIPrompt } = useWorkspace();
   const [text, setText] = useState("");
-  const [taskRef, setTaskRef] = useState("");
   const [viaRef, setViaRef] = useState("");
   const [mentionIdx, setMentionIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const busy = !!activeSnap?.busy;
+  const busy = !!snap.busy;
 
   const onlineNodes = useMemo(
     () => (board?.runtimes || []).filter((r) => r.status !== "offline"),
@@ -56,9 +73,26 @@ export function CliComposer({ fixedTask, autoFocus }: { fixedTask?: string; auto
     if (!v) return;
     const finalPrompt = viaRef ? `[via @${viaRef}] ${v}` : v;
     setText("");
-    const ok = await sendCLIPrompt(finalPrompt, fixedTask ?? taskRef);
+    // Keep passing taskId; conversationId guards against a stale active session.
+    const ok = await sendCLIPrompt(finalPrompt, binding.taskId, snap.conversationId);
     if (!ok) setText(v);
   };
+
+  const placeholder = binding.bound
+    ? busy
+      ? t(
+          `运行中 — 给 ${binding.issueKey} 追加或转向（输入 @ 点名节点）…`,
+          `Running — queue or steer ${binding.issueKey} (type @ to target a runtime)…`
+        )
+      : t(`给 ${binding.issueKey} 发指令（输入 @ 点名节点）…`, `Instruct ${binding.issueKey} (type @ to target a runtime)…`)
+    : busy
+      ? t("运行中，回车追加或转向（支持 @节点）…", "Running — Enter to queue or steer (@node supported)…")
+      : onlineNodes.length > 1
+        ? t(
+            "用自然语言指挥运行节点（输入 @ 点名节点，如 @recon-vps）…",
+            "Command your runtimes (type @ to mention a node, e.g. @recon-vps)…"
+          )
+        : t("用自然语言指挥控制台…", "Tell the console what to do…");
 
   return (
     <form
@@ -69,7 +103,7 @@ export function CliComposer({ fixedTask, autoFocus }: { fixedTask?: string; auto
       }}
     >
       {mentionMatch && (
-        <div className="mention-menu" role="listbox" aria-label={t("选择机器节点", "Select fleet node")}>
+        <div className="mention-menu" role="listbox" aria-label={t("选择运行节点", "Select runtime")}>
           {mentionMatch.candidates.map((n, idx) => (
             <button
               type="button"
@@ -89,22 +123,6 @@ export function CliComposer({ fixedTask, autoFocus }: { fixedTask?: string; auto
             </button>
           ))}
         </div>
-      )}
-
-      {fixedTask === undefined && (
-        <select
-          className="select composer-task"
-          value={taskRef}
-          onChange={(e) => setTaskRef(e.target.value)}
-          aria-label={t("任务", "Issue")}
-        >
-          <option value="">{t("当前任务", "Current issue")}</option>
-          {(board?.tasks || []).map((tk) => (
-            <option key={tk.id} value={tk.issueKey || tk.id}>
-              {tk.issueKey} · {tk.name}
-            </option>
-          ))}
-        </select>
       )}
 
       {onlineNodes.length > 1 && (
@@ -145,16 +163,8 @@ export function CliComposer({ fixedTask, autoFocus }: { fixedTask?: string; auto
           }
         }}
         autoFocus={autoFocus}
-        aria-label={t("CLI 指令", "Instruction")}
-        placeholder={
-          fixedTask
-            ? t(`给 ${fixedTask} 发指令（输入 @ 点名机器）…`, `Instruct ${fixedTask} (type @ to target a node)…`)
-            : busy
-              ? t("运行中，回车追加或转向（支持 @节点）…", "Running — Enter to queue or steer (@node supported)…")
-              : onlineNodes.length > 1
-                ? t("自然语言指挥机群（输入 @ 点名机器，如 @recon-vps）…", "Command the fleet (type @ to mention a machine)…")
-                : t("用自然语言指挥 CLI…", "Tell the CLI what to do…")
-        }
+        aria-label={t("运行控制台指令", "Run console instruction")}
+        placeholder={placeholder}
       />
       <button type="submit" className="btn btn-primary" disabled={!text.trim()}>
         <Icon name="send" size={14} />
@@ -208,7 +218,7 @@ function LiveStreamPane({
         )}
         <span className="spacer" />
         {snap.busy && (
-          <button type="button" className="btn btn-sm btn-danger" onClick={onInterrupt}>
+          <button type="button" className="btn btn-sm btn-danger" onClick={onInterrupt} aria-label={t("中断", "Interrupt")}>
             <Icon name="stop" size={11} />
           </button>
         )}
@@ -232,7 +242,7 @@ function LiveStreamPane({
         {entries.length === 0 ? (
           <EmptyState compact icon="terminal" title={`@${snap.runtimeName}`} hint={t("等待任务或远程指令执行…", "Waiting for execution…")} />
         ) : (
-          entries.map((entry) => <LiveEntry key={entry.id} entry={entry} />)
+          <TranscriptRunGroups entries={entries} currentRunId={snap.runId} />
         )}
       </div>
     </section>
@@ -252,15 +262,27 @@ export function CliView({ onConnect }: { onConnect: () => void }) {
     pinnedRuntimeIds,
     togglePinRuntime,
     openIssue,
-    interruptCLI,
     interruptRuntime,
+    handleError,
+    switchConversation,
+    switchEngagement,
   } = useWorkspace();
 
   const [mode, setMode] = useState<CliLayoutMode>("single");
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyRunId, setHistoryRunId] = useState("");
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [sessionsNew, setSessionsNew] = useState(false);
+  const [taskSwitchOpen, setTaskSwitchOpen] = useState(false);
+  const [urlReady, setUrlReady] = useState(false);
+  const initialLink = useRef<ConsoleUrlState>(
+    readConsoleUrl(typeof window !== "undefined" ? window.location.search : ""),
+  );
+  const deepLinkApplied = useRef(false);
   const streamRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
-  // Merge snapshots with online RuntimeNodes so newly connected drones can be pinned/inspected immediately even before their first output!
+  // Merge snapshots with online RuntimeNodes so newly connected nodes can be pinned/inspected immediately even before their first output!
   const allSnaps = useMemo<CLISnapshot[]>(() => {
     if (!board) return [];
     const byId = new Map<string, CLISnapshot>();
@@ -331,6 +353,100 @@ export function CliView({ onConnect }: { onConnect: () => void }) {
   );
   const lastText = transcript[transcript.length - 1]?.text?.length ?? 0;
 
+  const binding = useMemo(() => resolveEngagementBinding(currentSnap, board?.tasks), [currentSnap, board]);
+  const runsPath = binding.bound
+    ? `/api/v1/runs?task_id=${encodeURIComponent(binding.taskId || binding.issueKey)}&limit=30`
+    : "/api/v1/runs?limit=30";
+  const runsQuery = useListQuery<{ items: Run[] }>(currentSnap ? runsPath : null, !!currentSnap);
+  const runs = runsQuery.data?.items || [];
+
+  const currentRuntime = currentSnap ? runtimeMap.get(currentSnap.runtimeId) : undefined;
+  const currentIsStateless = currentRuntime
+    ? isStatelessDrone(currentRuntime)
+    : !!currentSnap && !/^local/i.test(currentSnap.runtimeId) && !(currentSnap.model || "").trim();
+
+  const runtimeOptionSuffix = (snap: CLISnapshot) => {
+    const rt = runtimeMap.get(snap.runtimeId);
+    const stateless = rt
+      ? isStatelessDrone(rt)
+      : !/^local/i.test(snap.runtimeId) && !(snap.model || "").trim();
+    return stateless ? ` · ${t("由本机代执行", "via local")}` : "";
+  };
+
+  const openHistory = (runId = "") => {
+    setHistoryRunId(runId);
+    setHistoryOpen(true);
+  };
+  const openSessions = (startNew = false) => {
+    setSessionsNew(startNew);
+    setSessionsOpen(true);
+  };
+
+  // Deep links: `?view=cli&runtime=&task=&session=&run=` restore the console state once.
+  useEffect(() => {
+    if (!board || !currentSnap || deepLinkApplied.current) return;
+    deepLinkApplied.current = true;
+    const link = initialLink.current;
+    const linkedRuntime = link.runtime
+      ? allSnaps.find((s) => s.runtimeId === link.runtime)?.runtimeId ||
+        (board.runtimes || []).find((r) => r.id === link.runtime || r.name === link.runtime)?.id ||
+        ""
+      : "";
+    const runtimeId = linkedRuntime || currentSnap.runtimeId;
+    if (linkedRuntime && linkedRuntime !== currentSnap.runtimeId) setSelectedRuntimeId(linkedRuntime);
+    if (link.run) {
+      setHistoryRunId(link.run);
+      setHistoryOpen(true);
+    }
+    const apply = async () => {
+      if (link.session && link.session !== currentSnap.conversationId) {
+        const res = await switchConversation(link.session, runtimeId);
+        if (!res.ok) handleError(new Error(res.error));
+      } else if (link.task && link.task !== binding.taskId && link.task !== binding.issueKey) {
+        const task = (board.tasks || []).find((tk) => tk.id === link.task || tk.issueKey === link.task);
+        if (task) {
+          const res = await switchEngagement(task, runtimeId);
+          if (!res.ok) handleError(new Error(res.error));
+        }
+      }
+      setUrlReady(true);
+    };
+    void apply();
+  }, [
+    board,
+    currentSnap,
+    allSnaps,
+    binding.taskId,
+    binding.issueKey,
+    handleError,
+    setSelectedRuntimeId,
+    switchConversation,
+    switchEngagement,
+  ]);
+
+  // Keep runtime/task/session/run in the URL so the console state is shareable.
+  useEffect(() => {
+    if (!urlReady || !currentSnap || typeof window === "undefined") return;
+    const next = patchSearchParams(window.location.search, {
+      runtime: currentSnap.runtimeId,
+      task: binding.taskId || binding.issueKey,
+      session: currentSnap.conversationId || "",
+      run: historyOpen ? historyRunId || currentSnap.runId || "" : "",
+    });
+    if (next !== window.location.search) {
+      window.history.replaceState(null, "", window.location.pathname + next + window.location.hash);
+    }
+  }, [urlReady, currentSnap, binding.taskId, binding.issueKey, historyOpen, historyRunId]);
+
+  // Console params only describe the console view; drop them when leaving it.
+  useEffect(() => {
+    return () => {
+      if (typeof window === "undefined") return;
+      const next = patchSearchParams(window.location.search, { runtime: "", task: "", session: "", run: "" });
+      window.history.replaceState(null, "", window.location.pathname + next + window.location.hash);
+    };
+  }, []);
+
   useEffect(() => {
     const el = streamRef.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
@@ -353,12 +469,15 @@ export function CliView({ onConnect }: { onConnect: () => void }) {
       {!currentSnap ? (
         <EmptyState
           icon="terminal"
-          title={t("没有连接的 CLI 或节点", "No CLI or fleet node connected")}
-          hint={t("通过 SSH 一键拉起机器或在任意机器上运行接入命令。", "Connect an SSH machine or run the pairing command on any host.")}
+          title={t("没有连接的运行节点", "No runtimes connected")}
+          hint={t(
+            "通过 SSH 接入运行节点，或在任意主机运行接入命令；本机控制台会自动出现在这里。",
+            "Connect a runtime over SSH or run the pairing command on any host; the local console appears here automatically."
+          )}
           action={
             <button className="btn btn-primary" onClick={onConnect}>
               <Icon name="plug" size={14} />
-              {t("接入机器", "Connect machine")}
+              {t("接入运行节点", "Connect runtime")}
             </button>
           }
         />
@@ -370,11 +489,12 @@ export function CliView({ onConnect }: { onConnect: () => void }) {
                 className="select cli-runtime"
                 value={currentSnap.runtimeId}
                 onChange={(e) => setSelectedRuntimeId(e.target.value)}
-                aria-label={t("机器节点", "Fleet node")}
+                aria-label={t("运行节点", "Runtime")}
               >
                 {allSnaps.map((s) => (
                   <option key={s.runtimeId} value={s.runtimeId}>
                     @{s.runtimeName}
+                    {runtimeOptionSuffix(s)}
                   </option>
                 ))}
               </select>
@@ -403,11 +523,6 @@ export function CliView({ onConnect }: { onConnect: () => void }) {
                 <RolePill role={runtimeMap.get(currentSnap.runtimeId)?.role} small />
                 {currentSnap.busy ? <Pill tone="warn">{t("运行中", "Running")}</Pill> : <Pill tone="ok">{t("空闲", "Idle")}</Pill>}
                 {currentSnap.model && <Pill mono>{currentSnap.model}</Pill>}
-                {currentSnap.activeIssueKey && (
-                  <button className="key-link" onClick={() => openIssue(currentSnap.activeIssueKey!)}>
-                    {currentSnap.activeIssueKey}
-                  </button>
-                )}
                 {currentSnap.proxyStatus && (
                   <Pill tone="ok" className="hide-sm">
                     {currentSnap.proxyStatus}
@@ -440,13 +555,39 @@ export function CliView({ onConnect }: { onConnect: () => void }) {
               />
             )}
 
-            {mode === "single" && currentSnap.busy && (
-              <button className="btn btn-sm btn-danger" onClick={() => void interruptCLI()}>
-                <Icon name="stop" size={12} />
-                {t("中断", "Interrupt")}
-              </button>
-            )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => openHistory()}
+              title={t("查看运行历史与 transcript", "View run history and transcripts")}
+            >
+              <Icon name="list" size={12} />
+              <span>{t("运行历史", "Run history")}</span>
+            </button>
           </div>
+
+          <ConsoleContextBar
+            snap={currentSnap}
+            binding={binding}
+            runs={runs}
+            onOpenHistory={openHistory}
+            onOpenSessions={() => openSessions(false)}
+            onNewSession={() => openSessions(true)}
+            onChangeTask={() => setTaskSwitchOpen(true)}
+            onInterrupt={() => void interruptRuntime(currentSnap.runtimeId)}
+          />
+
+          {currentIsStateless && (
+            <div className="console-note" role="note">
+              <Icon name="alert" size={13} />
+              <span>
+                {t(
+                  "该节点无密钥：不提供独立实时流，指令由本机控制台代执行并归档。",
+                  "This node has no key: no standalone live stream; the local console executes and archives prompts."
+                )}
+              </span>
+            </div>
+          )}
 
           {agentRuns.length > 0 && <AgentRunList runs={agentRuns.slice(0, 8)} entries={transcript} />}
 
@@ -480,12 +621,18 @@ export function CliView({ onConnect }: { onConnect: () => void }) {
               aria-live="polite"
             >
               {unifiedEntries.length === 0 ? (
-                <EmptyState compact icon="terminal" title={t("机群就绪", "Fleet ready")} hint={t("发送一条指令开始多机协同。", "Send an instruction to coordinate the fleet.")} />
+                <EmptyState
+                  compact
+                  icon="terminal"
+                  title={t("运行节点就绪", "Runtimes ready")}
+                  hint={t("发送一条指令开始多机协同。", "Send an instruction to coordinate the runtimes.")}
+                />
               ) : (
                 unifiedEntries.map(({ runtimeId, entry }) => (
                   <div key={`${runtimeId}:${entry.id}`} className="unified-entry-wrap">
                     <div className="unified-entry-node">
                       <NodeBadge runtimeId={runtimeId} compact />
+                      <RunTag runId={entry.runId} current={!!entry.runId && entry.runId === currentSnap.runId} />
                     </div>
                     <LiveEntry entry={entry} />
                   </div>
@@ -505,12 +652,47 @@ export function CliView({ onConnect }: { onConnect: () => void }) {
               {parentTranscript.length === 0 ? (
                 <EmptyState compact icon="terminal" title={t("就绪", "Ready")} hint={t("发送一条指令开始。", "Send an instruction to start.")} />
               ) : (
-                parentTranscript.map((entry) => <LiveEntry key={entry.id} entry={entry} />)
+                <TranscriptRunGroups entries={parentTranscript} currentRunId={currentSnap.runId} />
               )}
             </div>
           )}
 
-          <CliComposer />
+          <CliComposer snap={currentSnap} binding={binding} />
+
+          {historyOpen && (
+            <RunHistoryPanel
+              taskId={binding.taskId}
+              taskLabel={binding.label}
+              currentRunId={currentSnap.runId}
+              initialRunId={historyRunId}
+              onSelectRun={(runId) => setHistoryRunId(runId)}
+              onClose={() => {
+                setHistoryOpen(false);
+                setHistoryRunId("");
+              }}
+            />
+          )}
+          {sessionsOpen && (
+            <SessionModal
+              taskId={binding.taskId}
+              taskLabel={binding.label}
+              currentConversationId={currentSnap.conversationId}
+              initialNew={sessionsNew}
+              onClose={() => setSessionsOpen(false)}
+              onBindTask={() => {
+                setSessionsOpen(false);
+                setTaskSwitchOpen(true);
+              }}
+            />
+          )}
+          {taskSwitchOpen && (
+            <TaskSwitchModal
+              current={binding}
+              currentRunId={currentSnap.runId}
+              busy={currentSnap.busy}
+              onClose={() => setTaskSwitchOpen(false)}
+            />
+          )}
         </>
       )}
     </div>

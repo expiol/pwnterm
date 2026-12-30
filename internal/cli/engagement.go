@@ -127,8 +127,14 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		if id == "" {
 			return "", fmt.Errorf("task_id is required when action='switch'")
 		}
+		beforeConv := a.currentConversationID()
 		if err := a.bindTask(id); err != nil {
 			return "", err
+		}
+		if afterConv := a.currentConversationID(); afterConv != beforeConv {
+			notes = append(notes, fmt.Sprintf("session -> %s (previous session %s preserved; its context is not carried over)", afterConv, beforeConv))
+		} else {
+			notes = append(notes, "session kept: "+afterConv)
 		}
 		a.taskMu.RLock()
 		bound := a.task
@@ -376,8 +382,14 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		if err != nil {
 			return "", err
 		}
+		beforeConv := a.currentConversationID()
 		if err := a.bindTask(task.ID); err != nil {
 			return "", err
+		}
+		if afterConv := a.currentConversationID(); afterConv != beforeConv {
+			notes = append(notes, fmt.Sprintf("session -> %s (previous session %s preserved)", afterConv, beforeConv))
+		} else {
+			notes = append(notes, "session kept: "+afterConv)
 		}
 		// Persist baseline Conservative RoE v1 on task initialization.
 		initRoE := platform.DefaultConservativeRoE(task.IssueKey, task.ScopePolicy.Include, task.ScopePolicy.Exclude)

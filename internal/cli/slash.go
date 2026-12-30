@@ -67,8 +67,17 @@ func (a *App) handleSlash(line string) (string, bool, bool) {
 		return a.toolsCommand(args), true, false
 	case "plugin", "plugins":
 		return a.pluginCommand(args), true, false
-	case "task", "tasks":
+	case "task", "tasks", "engagement", "engagements":
 		return a.taskCommand(args), true, false
+	case "sessions":
+		return a.sessionsCommand(args), true, false
+	case "session":
+		return a.sessionCommand(args), true, false
+	case "new":
+		if len(args) > 0 && strings.EqualFold(strings.TrimSpace(args[0]), "--fork") {
+			return a.forkSessionCommand(args[1:]), true, false
+		}
+		return a.sessionCommand(append([]string{"new"}, args...)), true, false
 	case "jobs", "bg":
 		return a.jobsCommand(args), true, false
 	case "finding", "findings":
@@ -229,7 +238,10 @@ Slash commands:
   /model       connect or switch model, provider, API key & custom gateways
   /permissions switch approval mode (default, acceptEdits, bypassPermissions, plan)
   /compact     compact conversation context into a summary (token budget)
-  /task        switch between saved engagement tasks
+  /sessions    list saved sessions; /sessions <index|id> opens one
+  /session     open|new|rename|fork the durable chat session
+  /new         start a new session (use /new --fork to branch the current chat)
+  /engagement  switch between saved engagements (alias: /task)
   /finding     list or inspect findings
   /board       live attack-graph situation board and egress scope stats
   /report      export Markdown, HTML, or ZIP evidence bundle (zip/bundle); templates: standard, executive, technical
@@ -297,7 +309,19 @@ func (a *App) statusText() string {
 	if a.task != nil {
 		fmt.Fprintf(&b, "task: %s — %s\nscope: %s\n", a.task.ID, a.task.Name, strings.Join(a.task.Scope, ", "))
 	} else {
-		b.WriteString("task: none\n")
+		b.WriteString("task: none (unscoped, no RoE)\n")
+	}
+	if sessionID := a.currentConversationID(); sessionID != "" {
+		title := strings.TrimSpace(a.activeConversationTitle())
+		if title == "" {
+			title = "(untitled)"
+		}
+		fmt.Fprintf(&b, "session: %s (%s)\n", title, sessionID)
+	}
+	if runID := a.currentRunID(); runID != "" {
+		fmt.Fprintf(&b, "run: %s\n", runID)
+	} else {
+		b.WriteString("run: none\n")
 	}
 	if a.egressGateway != nil {
 		up := a.egressGateway.UpstreamStatus()
@@ -1187,15 +1211,54 @@ func (a *App) taskCommand(args []string) string {
 			task.IssueKey, task.ID, task.Name, task.BoardStatus, task.Status, task.Goal, strings.Join(task.Scope, ", "), task.Stats.Findings, task.Stats.Assets, task.Stats.Comments)
 	case "use":
 		if len(args) < 2 {
-			return "usage: /task use <id>"
+			return "usage: /engagement use <id> [--fork]"
 		}
-		if err := a.bindTask(args[1]); err != nil {
+		fork := false
+		taskRef := ""
+		for _, arg := range args[1:] {
+			switch strings.ToLower(strings.TrimSpace(arg)) {
+			case "--fork":
+				fork = true
+			case "":
+			default:
+				if taskRef == "" {
+					taskRef = arg
+				}
+			}
+		}
+		if taskRef == "" {
+			return "usage: /engagement use <id> [--fork]"
+		}
+		if fork {
+			target, err := a.platform.Store().GetTask(context.Background(), taskRef)
+			if err != nil {
+				return err.Error()
+			}
+			var source *platform.Conversation
+			if cur, ok := a.activeConversationSnapshot(context.Background()); ok {
+				c := cur
+				source = &c
+			}
+			if _, err := a.forkConversation(context.Background(), source, target.ID, ""); err != nil {
+				return err.Error()
+			}
+		} else if err := a.bindTask(taskRef); err != nil {
 			return err.Error()
 		}
-		if err := a.resetEngine(); err != nil {
-			return err.Error()
+		a.taskMu.RLock()
+		bound := a.task
+		a.taskMu.RUnlock()
+		if bound == nil {
+			return fmt.Sprintf("bound engagement %s", taskRef)
 		}
-		return fmt.Sprintf("bound task %s (%s) — %s", a.task.IssueKey, a.task.ID, a.task.Name)
+		msg := fmt.Sprintf("bound engagement %s (%s) — %s\nsession: %s", bound.IssueKey, bound.ID, bound.Name, a.currentConversationID())
+		if title := a.activeConversationTitle(); title != "" {
+			msg += " (" + title + ")"
+		}
+		if a.currentRunID() == "" {
+			msg += "\nrun: none (starts on your next prompt)"
+		}
+		return msg
 	case "create":
 		if len(args) < 2 {
 			return "usage: /task create <goal> [scope=a,b] [name=...]"
@@ -1229,10 +1292,7 @@ func (a *App) taskCommand(args []string) string {
 		if err := a.bindTask(task.ID); err != nil {
 			return err.Error()
 		}
-		if err := a.resetEngine(); err != nil {
-			return err.Error()
-		}
-		return fmt.Sprintf("created and bound task %s (%s)", task.ID, task.Name)
+		return fmt.Sprintf("created and bound task %s (%s) — engagement bound to session %s", task.ID, task.Name, a.currentConversationID())
 	case "scope":
 		if len(args) < 3 || a.task == nil {
 			return "usage: /task scope <add|set> <entry...> (requires a bound task)"

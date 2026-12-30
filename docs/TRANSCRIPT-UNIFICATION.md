@@ -3,6 +3,10 @@
 Since v3.11.2 the terminal CLI, `pwnterm --resume`, and the `/remote` Live CLI
 share one durable source of truth: the `RunEvent` log.
 
+Since v3.12.0 those runs are grouped by durable Conversations (Sessions); see
+[SESSION-MODEL.md](SESSION-MODEL.md) for the Engagement → Session → Run model,
+CLI/Web navigation and migration.
+
 ## Source of truth
 
 For each run, the engine writes:

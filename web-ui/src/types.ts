@@ -469,6 +469,39 @@ export interface AgentRun {
   endedAt?: string;
 }
 
+/** Durable chat session (`ses_...`). Belongs to at most one engagement. */
+export interface Conversation {
+  id: string;
+  title: string;
+  taskId?: string;
+  runtimeId?: string;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt?: string | null;
+}
+
+/** One durable execution segment; transcript source remains RunEvent. */
+export interface Run {
+  id: string;
+  taskId: string;
+  sessionId?: string;
+  runtimeId?: string;
+  parentRunId?: string;
+  kind?: string;
+  status: string;
+  resultSubtype?: string;
+  modelId?: string;
+  errorText?: string;
+  createdAt: string;
+  updatedAt: string;
+  endedAt?: string | null;
+}
+
+export interface RunTranscriptResponse {
+  run: Run;
+  transcript: LiveTurnEntry[];
+}
+
 export interface PendingApprovalPrompt {
   id: string;
   toolName: string;
@@ -483,6 +516,8 @@ export interface PendingApprovalPrompt {
 export interface CLISnapshot {
   runtimeId: string;
   runId?: string;
+  conversationId?: string;
+  conversationTitle?: string;
   runtimeName: string;
   hostname: string;
   osArch: string;

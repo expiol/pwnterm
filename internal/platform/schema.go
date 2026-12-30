@@ -978,6 +978,36 @@ var migrations = []migration{
 		preTxHook: migrateV22DrainTx,
 		stmts:     migrationV22Stmts,
 	},
+	{
+		version:   23,
+		preTxHook: migrateV23ConversationsTx,
+		stmts:     migrationV23Stmts,
+	},
+}
+
+// migrationV23Stmts adds durable conversations plus the run conversation /
+// runtime binding columns. The preTxHook backfills legacy runs; the statements
+// here are intentionally idempotent so a re-run after a partial/manual repair
+// is safe.
+var migrationV23Stmts = func() []string {
+	stmts := []string{conversationsTableDDL}
+	stmts = append(stmts, conversationIndexDDLs...)
+	stmts = append(stmts, runConversationColumnDDLs...)
+	return stmts
+}()
+
+// migrateV23ConversationsTx ensures the v23 schema objects exist (guarding
+// duplicate columns) and creates a legacy conversation for every run that has
+// no session_id yet. Evidence rows are deliberately left untouched.
+func migrateV23ConversationsTx(ctx context.Context, tx *sql.Tx) error {
+	if err := ensureConversationsSchemaTx(ctx, tx); err != nil {
+		return err
+	}
+	dbPath := resolveTxMainDBPath(ctx, tx)
+	fsStore := &Store{path: dbPath}
+	return backfillLegacyConversationsTx(ctx, tx, func(runID, taskID, modelID, kind string) string {
+		return legacyConversationTitle(ctx, fsStore, runID, taskID, modelID, kind)
+	})
 }
 
 var addColumnStmtRE = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+([A-Za-z_][A-Za-z0-9_]*)\s+ADD\s+(?:COLUMN\s+)?([A-Za-z_][A-Za-z0-9_]*)`)

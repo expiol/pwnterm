@@ -7,6 +7,7 @@ import { ErrorState } from "./components/ui";
 import { useTheme } from "./lib/theme";
 import type { TopologyLens } from "./lib/topology";
 import { useWorkspace, WorkspaceProvider } from "./lib/workspace";
+import { patchSearchParams, readViewParam } from "./lib/consoleUrl";
 import { Sidebar, type NavKey } from "./shell/Sidebar";
 import { Topbar } from "./shell/Topbar";
 import { AssetsView } from "./views/AssetsView";
@@ -33,6 +34,20 @@ export function App() {
   );
 }
 
+const NAV_KEYS: NavKey[] = ["board", "topology", "assets", "findings", "evidence", "cli", "browser", "fleet", "traffic"];
+
+function initialNav(): NavKey {
+  if (typeof window === "undefined") return "board";
+  const view = readViewParam(window.location.search);
+  return (NAV_KEYS as string[]).includes(view) ? (view as NavKey) : "board";
+}
+
+function syncViewParam(view: NavKey) {
+  if (typeof window === "undefined") return;
+  const next = patchSearchParams(window.location.search, { view });
+  window.history.replaceState(null, "", window.location.pathname + next + window.location.hash);
+}
+
 function Root() {
   const { booted, locked, lang } = useWorkspace();
   useEffect(() => {
@@ -47,7 +62,7 @@ function Shell() {
   const ws = useWorkspace();
   const { t, activeIssueKey, closeIssue, updateProgress } = ws;
   const theme = useTheme();
-  const [nav, setNav] = useState<NavKey>("board");
+  const [nav, setNav] = useState<NavKey>(initialNav);
   const [topologyTaskKey, setTopologyTaskKey] = useState("");
   const [topologyLens, setTopologyLens] = useState<TopologyLens>("attack");
   const [explorationFocus, setExplorationFocus] = useState<{ nodeId: string; requestId: number }>({
@@ -61,6 +76,7 @@ function Shell() {
 
   const go = (k: NavKey) => {
     setNav(k);
+    syncViewParam(k);
     setSidebarOpen(false);
   };
 
@@ -96,9 +112,9 @@ function Shell() {
     assets: t("攻击面", "Attack surface"),
     findings: t("漏洞", "Findings"),
     evidence: t("证据库", "Evidence vault"),
-    cli: t("实时 CLI", "Live CLI"),
+    cli: t("运行控制台", "Run Console"),
     browser: t("受控浏览器", "Controlled browser"),
-    fleet: t("机群节点", "Fleet"),
+    fleet: t("运行节点", "Runtimes"),
     traffic: t("HTTP 流量", "HTTP traffic"),
   };
   const placeholders: Record<NavKey, string> = {
@@ -109,7 +125,7 @@ function Shell() {
     evidence: t("搜索证据…", "Search evidence…"),
     cli: t("搜索…", "Search…"),
     browser: t("搜索标题、URL、会话 ID…", "Search title, URL, session ID…"),
-    fleet: t("搜索机器、IP、网段…", "Search machines…"),
+    fleet: t("搜索运行节点、IP、网段…", "Search runtimes…"),
     traffic: t("搜索 URL、主机、@节点…", "Search traffic…"),
   };
 

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"sort"
@@ -375,8 +376,45 @@ func (a *App) pickerSpecFor(cmd string) (pickerSpec, bool) {
 		return a.openPickerSpec(), true
 	case "copy":
 		return a.copyPickerSpec(), true
+	case "sessions":
+		return a.sessionsPickerSpec(), true
 	}
 	return pickerSpec{}, false
+}
+
+// sessionsPickerSpec lists durable conversations for interactive selection.
+func (a *App) sessionsPickerSpec() pickerSpec {
+	convs, _ := a.listSessions(context.Background())
+	items := make([]pickerItem, 0, len(convs))
+	for _, conv := range convs {
+		title := strings.TrimSpace(conv.Title)
+		if title == "" {
+			title = "(untitled)"
+		}
+		taskLabel := strings.TrimSpace(conv.TaskID)
+		if taskLabel == "" {
+			taskLabel = "unscoped"
+		}
+		detail := fmt.Sprintf("%s · task=%s · updated %s", conv.ID, taskLabel, conv.UpdatedAt.Local().Format("2006-01-02 15:04"))
+		items = append(items, pickerItem{
+			Value:   conv.ID,
+			Label:   title,
+			Detail:  detail,
+			Execute: "/session open " + conv.ID,
+			Active:  conv.ID == a.currentConversationID(),
+		})
+	}
+	subtitle := "No saved sessions yet"
+	if len(items) > 0 {
+		subtitle = fmt.Sprintf("%d saved session(s)", len(items))
+	}
+	return pickerSpec{
+		Title:     "Sessions",
+		Subtitle:  subtitle,
+		Context:   []string{"Select a durable conversation to continue. Engagement context follows the session."},
+		Items:     items,
+		EmptyText: "No sessions yet — send a message or run /session new to start one.",
+	}
 }
 
 // orderedCatalogProviders puts the most commonly chosen providers at the top
@@ -730,7 +768,7 @@ func pickableSlashCommand(line string) (string, bool) {
 	}
 	cmd := strings.TrimPrefix(fields[0], "/")
 	switch cmd {
-	case "model", "provider", "providers", "profile", "prompt", "permissions", "permission", "mode", "proxy", "remote", "web", "open", "copy":
+	case "model", "provider", "providers", "profile", "prompt", "permissions", "permission", "mode", "proxy", "remote", "web", "open", "copy", "sessions":
 		return cmd, true
 	}
 	return "", false

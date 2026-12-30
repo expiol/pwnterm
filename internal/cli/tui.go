@@ -91,6 +91,7 @@ type tuiSession struct {
 	liveStreamID      string
 	liveThinkID       string
 	liveStreamed      bool
+	lastResult        *query.ResultMessage
 	ready             chan struct{}
 }
 
@@ -443,6 +444,7 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 			if !ok {
 				s.events = nil
 				s.flushActiveStream()
+				turnRes := s.turnResult()
 				if s.canceling && !s.interruptedNotice {
 					s.ed.clearForOutput()
 					fmt.Fprintln(s.out, s.u.gray("■ Interrupted"))
@@ -454,6 +456,11 @@ func (s *tuiSession) run(keyCh <-chan keyMsg, initialPrompt string) error {
 				s.ed.busyStatus = ""
 				s.ed.busyDetail = ""
 				s.cancel = nil
+				s.app.finishTurnRun(turnRes)
+				s.lastResult = nil
+				if s.ed != nil {
+					s.ed.prompt = s.app.composerPrompt(s.ed.width)
+				}
 				s.drainQueue()
 				if s.exiting {
 					return nil
@@ -523,6 +530,15 @@ func (s *tuiSession) shutdown() {
 	s.exiting = true
 	if s.cancel != nil {
 		s.cancel()
+	}
+	// Never leave a durable run `running` when the TUI exits mid-turn: finalize
+	// with the last structured result, or mark it interrupted.
+	if s.app.currentRunID() != "" {
+		res := s.turnResult()
+		if res == nil {
+			res = &query.ResultMessage{Type: "result", Subtype: "interrupted", IsError: true, Result: "interrupted"}
+		}
+		s.app.finishTurnRun(res)
 	}
 	s.ed.clearForOutput()
 	fmt.Fprintln(s.out, s.u.gray("Bye."))
@@ -795,6 +811,8 @@ func (s *tuiSession) startTurn(prompt string) {
 	s.liveStreamID = platform.NewID("ast")
 	s.liveThinkID = platform.NewID("thk")
 	s.liveStreamed = false
+	s.lastResult = nil
+	s.app.recordConversationUserPrompt(prompt)
 	s.app.ensureLiveBuffer().UpsertEntry(daemon.LiveTurnEntry{
 		ID:       platform.NewID("usr"),
 		Kind:     "user",
@@ -809,12 +827,16 @@ func (s *tuiSession) startTurn(prompt string) {
 		fmt.Fprintln(s.out, s.u.red("✗ Error: ")+err.Error())
 		s.busy = false
 		s.app.ensureLiveBuffer().SetBusy(false, len(s.queue))
+		s.app.finishTurnRun(&query.ResultMessage{Type: "result", Subtype: "error", IsError: true, Result: err.Error()})
 		return
 	}
 	s.cancel = cancel
 	s.events = output
 	s.busy = true
 	s.app.ensureLiveBuffer().SetBusy(true, len(s.queue))
+	if s.ed != nil {
+		s.ed.prompt = s.app.composerPrompt(s.ed.width)
+	}
 	s.canceling = false
 	s.interruptedNotice = false
 	s.stream = newMarkdownStream(s.u)
@@ -850,6 +872,18 @@ func (s *tuiSession) flushActiveStream() {
 		s.printAbove(func() { fmt.Fprint(s.out, rem) })
 	}
 	s.ed.liveStreamLine = ""
+}
+
+// turnResult returns the structured result for the turn that just ended so the
+// durable run is finalized consistently (completed/failed/interrupted).
+func (s *tuiSession) turnResult() *query.ResultMessage {
+	if s.lastResult != nil {
+		return s.lastResult
+	}
+	if s.canceling {
+		return &query.ResultMessage{Type: "result", Subtype: "interrupted", IsError: true, Result: "interrupted"}
+	}
+	return nil
 }
 
 func appendThinkingTail(prev, delta string, maxRunes int) string {
@@ -1005,6 +1039,8 @@ func (s *tuiSession) handleEvent(event any) {
 		}
 	case query.ResultMessage:
 		s.flushActiveStream()
+		copy := msg
+		s.lastResult = &copy
 		s.ed.setUsage(msg.Usage)
 		s.ed.liveStreamLine = ""
 		if msg.IsError && msg.Subtype != "interrupted" {

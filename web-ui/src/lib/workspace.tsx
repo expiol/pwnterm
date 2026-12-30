@@ -14,6 +14,7 @@ import type {
   BoardColumn,
   BoardResponse,
   CLISnapshot,
+  Conversation,
   LiveTurnEntry,
   RuntimeNode,
   SSHNodeEnrollInput,
@@ -25,6 +26,7 @@ import type {
 } from "../types";
 import { useToast } from "../components/Toast";
 import { normalizeBoard, normalizeDetail, normalizeLists } from "./normalize";
+import { pickConversationForTask, taskLabel } from "./console";
 import { loadLang, persistLang, type Lang, type T } from "./i18n";
 
 export interface AuthStatus {
@@ -516,6 +518,23 @@ function useWorkspaceState() {
   const post = (path: string, body: unknown) =>
     apiFetch(path, { method: "POST", body: JSON.stringify(body) });
 
+  /**
+   * Run a console/session mutation without toasting. Modal callers show the
+   * returned error inline, so a failed switch never looks like a success.
+   */
+  const attempt = useCallback(async (fn: () => Promise<void>): Promise<string> => {
+    try {
+      await fn();
+      return "";
+    } catch (e) {
+      if (e instanceof AuthError) {
+        setLocked(true);
+        return (e as Error).message || "Authentication required";
+      }
+      return (e as Error)?.message || "Request failed";
+    }
+  }, []);
+
   const login = useCallback(
     async (endpoint: string, payload: Record<string, string>): Promise<string> => {
       setSavedHubUrl(endpoint);
@@ -610,24 +629,130 @@ function useWorkspaceState() {
     [act, refreshAll]
   );
 
+  /**
+   * Dispatch a task run on an explicit runtime. Returns the daemon's runId
+   * when the endpoint provides one; callers must not invent a run id.
+   */
   const runIssueOnCLI = useCallback(
-    (key: string) =>
-      act(async () => {
-        await post(`/api/v1/tasks/${encodeURIComponent(key)}/run-cli`, { runtimeId: selectedRuntimeId });
+    async (key: string, runtimeId?: string): Promise<{ ok: boolean; error: string; runId: string }> => {
+      let runId = "";
+      const error = await attempt(async () => {
+        const res = await apiFetch<{ runId?: string; run?: { id?: string } }>(
+          `/api/v1/tasks/${encodeURIComponent(key)}/run-cli`,
+          { method: "POST", body: JSON.stringify({ runtimeId: runtimeId || selectedRuntimeId }) }
+        );
+        runId = (res?.runId || res?.run?.id || "").trim();
         await refreshAll();
-      }, t("已派发到 CLI", "Sent to CLI")),
-    [act, refreshAll, selectedRuntimeId, t]
+      });
+      return { ok: !error, error, runId };
+    },
+    [attempt, refreshAll, selectedRuntimeId]
   );
 
   const sendCLIPromptTo = useCallback(
-    (runtimeId: string, prompt: string, taskId: string) =>
-      act(() => post("/api/v1/cli/prompt", { runtimeId: runtimeId || selectedRuntimeId, taskId, prompt })),
+    (runtimeId: string, prompt: string, taskId: string, conversationId?: string) => {
+      const payload: Record<string, unknown> = { runtimeId: runtimeId || selectedRuntimeId, taskId, prompt };
+      if (conversationId) payload.conversationId = conversationId;
+      return act(() => post("/api/v1/cli/prompt", payload));
+    },
     [act, selectedRuntimeId]
   );
 
   const sendCLIPrompt = useCallback(
-    (prompt: string, taskId: string) => sendCLIPromptTo(selectedRuntimeId, prompt, taskId),
+    (prompt: string, taskId: string, conversationId?: string) =>
+      sendCLIPromptTo(selectedRuntimeId, prompt, taskId, conversationId),
     [sendCLIPromptTo, selectedRuntimeId]
+  );
+
+  /** Switch the active conversation for the selected runtime. */
+  const switchConversation = useCallback(
+    async (conversationId: string, runtimeId?: string): Promise<{ ok: boolean; error: string }> => {
+      const error = await attempt(async () => {
+        await post("/api/v1/cli/conversation", {
+          conversationId,
+          runtimeId: runtimeId || selectedRuntimeId,
+        });
+        await refreshAll();
+      });
+      return { ok: !error, error };
+    },
+    [attempt, refreshAll, selectedRuntimeId]
+  );
+
+  /** Create a durable conversation (optionally bound to an engagement). */
+  const createConversation = useCallback(
+    async (input: { title?: string; taskId?: string; runtimeId?: string }): Promise<{
+      ok: boolean;
+      error: string;
+      conversation?: Conversation;
+    }> => {
+      let conversation: Conversation | undefined;
+      const error = await attempt(async () => {
+        const res = await apiFetch<Conversation>("/api/v1/conversations", {
+          method: "POST",
+          body: JSON.stringify({
+            ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+            ...(input.taskId ? { taskId: input.taskId } : {}),
+            runtimeId: input.runtimeId || selectedRuntimeId,
+          }),
+        });
+        if (!res || !res.id) throw new Error("conversation response is missing an id");
+        conversation = res;
+        await refreshAll();
+      });
+      return error ? { ok: false, error } : { ok: true, error: "", conversation };
+    },
+    [attempt, refreshAll, selectedRuntimeId]
+  );
+
+  const renameConversation = useCallback(
+    async (conversationId: string, title: string): Promise<{ ok: boolean; error: string; conversation?: Conversation }> => {
+      let conversation: Conversation | undefined;
+      const error = await attempt(async () => {
+        const res = await apiFetch<Conversation>(`/api/v1/conversations/${encodeURIComponent(conversationId)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ title }),
+        });
+        conversation = res;
+        await refreshAll();
+      });
+      return error ? { ok: false, error } : { ok: true, error: "", conversation };
+    },
+    [attempt, refreshAll]
+  );
+
+  /**
+   * Switch the console to a different engagement: open that engagement's
+   * latest conversation, or create a fresh bound one when none exists. The
+   * previous conversation is never deleted and remains in run history.
+   */
+  const switchEngagement = useCallback(
+    async (task: Task, runtimeIdOverride?: string): Promise<{ ok: boolean; error: string; conversation?: Conversation }> => {
+      let conversation: Conversation | undefined;
+      const error = await attempt(async () => {
+        const runtimeId = runtimeIdOverride || selectedRuntimeId;
+        const list = await apiFetch<{ items?: Conversation[] }>(
+          `/api/v1/conversations?task_id=${encodeURIComponent(task.id)}&limit=20`
+        );
+        let target = pickConversationForTask(list?.items || []);
+        if (!target) {
+          target = await apiFetch<Conversation>("/api/v1/conversations", {
+            method: "POST",
+            body: JSON.stringify({
+              title: taskLabel(task),
+              taskId: task.id,
+              runtimeId,
+            }),
+          });
+        }
+        if (!target || !target.id) throw new Error("conversation response is missing an id");
+        conversation = target;
+        await post("/api/v1/cli/conversation", { conversationId: target.id, runtimeId });
+        await refreshAll();
+      });
+      return error ? { ok: false, error } : { ok: true, error: "", conversation };
+    },
+    [attempt, refreshAll, selectedRuntimeId]
   );
 
   const interruptRuntime = useCallback(
@@ -784,6 +909,10 @@ function useWorkspaceState() {
     runIssueOnCLI,
     sendCLIPrompt,
     sendCLIPromptTo,
+    switchConversation,
+    createConversation,
+    renameConversation,
+    switchEngagement,
     interruptCLI,
     interruptRuntime,
     approveCLI,

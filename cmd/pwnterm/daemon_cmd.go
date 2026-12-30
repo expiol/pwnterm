@@ -276,6 +276,10 @@ func webUpdateEnabled(disabled bool) bool {
 
 func runDaemonCmd(cmd *cobra.Command, args []string) error {
 	cfg := buildConfig()
+	// The long-lived daemon is a live console: resume the most recent durable
+	// conversation so /remote shows the same chat the CLI last used. Explicit
+	// --session/--fork still override this.
+	cfg.ContinueSession = true
 	app := cli.NewApp(cfg, version)
 	if err := app.Initialize(); err != nil {
 		return err
@@ -285,6 +289,9 @@ func runDaemonCmd(cmd *cobra.Command, args []string) error {
 
 	if app.Platform() == nil {
 		return fmt.Errorf("workspace database is required for daemon mode")
+	}
+	if n, rerr := app.Platform().Store().ReconcileOrphanRuns(context.Background(), time.Now().UTC()); rerr == nil && n > 0 {
+		fmt.Fprintf(os.Stderr, "reconciled %d orphaned running run(s) as interrupted\n", n)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

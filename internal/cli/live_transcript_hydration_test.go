@@ -15,7 +15,16 @@ func TestLiveBufferHydratesFromRunEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
-	run, err := store.CreateRun(ctx, platform.Run{TaskID: task.ID, Kind: platform.RunKindMain, Status: platform.RunStatusCompleted})
+	conv, err := store.CreateConversation(ctx, platform.Conversation{Title: "hydrate", TaskID: task.ID})
+	if err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := app.activateConversation(conv, false); err != nil {
+		t.Fatalf("activateConversation: %v", err)
+	}
+	run, err := store.CreateRun(ctx, platform.Run{
+		TaskID: task.ID, SessionID: conv.ID, Kind: platform.RunKindMain, Status: platform.RunStatusCompleted,
+	})
 	if err != nil {
 		t.Fatalf("CreateRun: %v", err)
 	}

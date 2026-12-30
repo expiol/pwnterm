@@ -900,16 +900,21 @@ func TestPluginTaskSwitchUnbindRevocationSessionConsistency(t *testing.T) {
 		t.Fatal("active task A (granted c2-mock) does not see c2 tools")
 	}
 
-	// Session mapping: one task per session. Binding B clears A's session_id.
+	// Conversation mapping: switching to B keeps A's conversation (and its
+	// session pointer) intact while opening a separate conversation for B.
+	convA := app.sessionID
 	if err := app.bindTask(taskB.ID); err != nil {
 		t.Fatalf("bindTask B: %v", err)
+	}
+	if app.sessionID == convA {
+		t.Fatalf("task switch reused A's conversation %q; want a conversation for B", convA)
 	}
 	gotA, err := store.GetTask(ctx, taskA.ID)
 	if err != nil {
 		t.Fatalf("GetTask A: %v", err)
 	}
-	if gotA.SessionID != "" {
-		t.Fatalf("task A session_id = %q after switching to B, want empty", gotA.SessionID)
+	if gotA.SessionID != convA {
+		t.Fatalf("task A session_id = %q after switching to B, want preserved %q", gotA.SessionID, convA)
 	}
 	gotB, err := store.GetTask(ctx, taskB.ID)
 	if err != nil {
@@ -921,6 +926,9 @@ func TestPluginTaskSwitchUnbindRevocationSessionConsistency(t *testing.T) {
 	if bound, berr := store.TaskForSession(ctx, app.sessionID); berr != nil || bound.ID != taskB.ID {
 		t.Fatalf("TaskForSession after switch = %q err=%v, want B", bound.ID, berr)
 	}
+	if oldConv, cerr := store.GetConversation(ctx, convA); cerr != nil || oldConv.TaskID != taskA.ID {
+		t.Fatalf("previous conversation %s after switch = %+v err=%v, want preserved under task A", convA, oldConv, cerr)
+	}
 	// Task switch must immediately hide A's c2 tools (B has no grant).
 	if hasC2Tool(app.activeSessionTools()) {
 		t.Fatal("task switch A->B left stale c2_* tools visible")
@@ -929,7 +937,8 @@ func TestPluginTaskSwitchUnbindRevocationSessionConsistency(t *testing.T) {
 		t.Fatalf("c2_list_sessions on ungranted task B denial = %q", msg)
 	}
 
-	// Unbind: in-memory binding AND the durable session_id mapping are cleared.
+	// Unbind: the in-memory task binding is cleared, but the durable
+	// conversation (and its immutable engagement binding) is preserved.
 	if err := app.bindTask(""); err != nil {
 		t.Fatalf("bindTask(\"\"): %v", err)
 	}
@@ -943,11 +952,11 @@ func TestPluginTaskSwitchUnbindRevocationSessionConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTask B after unbind: %v", err)
 	}
-	if gotB.SessionID != "" {
-		t.Fatalf("task B session_id = %q after unbind, want empty", gotB.SessionID)
+	if gotB.SessionID != app.sessionID {
+		t.Fatalf("task B session_id = %q after unbind, want preserved %q", gotB.SessionID, app.sessionID)
 	}
-	if _, serr := store.TaskForSession(ctx, app.sessionID); !errors.Is(serr, platform.ErrNotFound) {
-		t.Fatalf("TaskForSession after unbind err = %v, want ErrNotFound", serr)
+	if bound, serr := store.TaskForSession(ctx, app.sessionID); serr != nil || bound.ID != taskB.ID {
+		t.Fatalf("TaskForSession after unbind = %q err=%v, want conversation-bound B", bound.ID, serr)
 	}
 	if hasC2Tool(app.activeSessionTools()) {
 		t.Fatal("unbound session still exposes c2_* tools")

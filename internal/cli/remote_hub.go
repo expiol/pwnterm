@@ -57,6 +57,15 @@ func (a *App) loadPersistedLiveTranscript() []daemon.LiveTurnEntry {
 	}
 	ctx := context.Background()
 	store := a.platform.Store()
+	if convID := a.currentConversationID(); convID != "" {
+		runs, rerr := store.ListRunsForConversation(ctx, convID, 20)
+		if rerr == nil {
+			// An existing-but-empty conversation must render empty, not fall
+			// through to unrelated runs from the task/global fallback.
+			return a.projectTranscriptRuns(ctx, store, runs)
+		}
+		return nil
+	}
 	taskID := a.activeTaskID()
 	if taskID == "" {
 		// No task is bound yet (daemon just restarted). Anchor the live
@@ -70,6 +79,13 @@ func (a *App) loadPersistedLiveTranscript() []daemon.LiveTurnEntry {
 	if err != nil || len(runs) == 0 {
 		return nil
 	}
+	return a.projectTranscriptRuns(ctx, store, runs)
+}
+
+// projectTranscriptRuns projects a list of main runs (newest-first from the
+// store) into a chronological live transcript. It is used for both the active
+// conversation and the legacy task/global fallback.
+func (a *App) projectTranscriptRuns(ctx context.Context, store *platform.Store, runs []platform.Run) []daemon.LiveTurnEntry {
 	var entries []daemon.LiveTurnEntry
 	// ListRuns is newest-first; replay oldest-to-newest so the transcript keeps
 	// its natural timeline.
@@ -142,24 +158,26 @@ func (a *App) Snapshot() daemon.CLISnapshot {
 		}
 	}
 	return daemon.CLISnapshot{
-		RuntimeID:      buf.RuntimeID(),
-		RunID:          a.currentRunID(),
-		RuntimeName:    rtName,
-		Hostname:       host,
-		OSArch:         runtime.GOOS + "/" + runtime.GOARCH,
-		Version:        a.version,
-		Cwd:            a.config.Cwd,
-		Model:          model,
-		Workflow:       a.activeWorkflow(),
-		Busy:           busy,
-		QueuedCount:    queued,
-		ActiveTaskID:   taskID,
-		ActiveIssueKey: issueKey,
-		ProxyStatus:    a.proxyActiveLabel(),
-		PendingPrompt:  pending,
-		AgentRuns:      agentRuns,
-		Transcript:     entries,
-		UpdatedAt:      time.Now(),
+		RuntimeID:         buf.RuntimeID(),
+		RunID:             a.currentRunID(),
+		RuntimeName:       rtName,
+		Hostname:          host,
+		OSArch:            runtime.GOOS + "/" + runtime.GOARCH,
+		Version:           a.version,
+		Cwd:               a.config.Cwd,
+		Model:             model,
+		Workflow:          a.activeWorkflow(),
+		Busy:              busy,
+		QueuedCount:       queued,
+		ActiveTaskID:      taskID,
+		ActiveIssueKey:    issueKey,
+		ConversationID:    a.currentConversationID(),
+		ConversationTitle: a.activeConversationTitle(),
+		ProxyStatus:       a.proxyActiveLabel(),
+		PendingPrompt:     pending,
+		AgentRuns:         agentRuns,
+		Transcript:        entries,
+		UpdatedAt:         time.Now(),
 	}
 }
 
@@ -227,7 +245,7 @@ func (a *App) runHeadlessRemoteTurn(promptText string) {
 		})
 		return
 	}
-	runID := a.currentRunID()
+	a.recordConversationUserPrompt(promptText)
 
 	buf.UpsertEntry(daemon.LiveTurnEntry{
 		ID:       platform.NewID("usr"),
@@ -244,8 +262,7 @@ func (a *App) runHeadlessRemoteTurn(promptText string) {
 			Text:    "Error: " + err.Error(),
 			IsError: true,
 		})
-		a.finalizeRunResult(&query.ResultMessage{Type: "result", Subtype: "error", IsError: true, Result: err.Error()})
-		a.clearHeadlessRun(runID)
+		a.finishTurnRun(&query.ResultMessage{Type: "result", Subtype: "error", IsError: true, Result: err.Error()})
 		return
 	}
 	streamID := platform.NewID("ast")
@@ -262,8 +279,28 @@ func (a *App) runHeadlessRemoteTurn(promptText string) {
 	if result == nil {
 		result = &query.ResultMessage{Type: "result", Subtype: "error", IsError: true, Result: "agent run ended without a structured result"}
 	}
-	a.finalizeRunResult(result)
+	a.finishTurnRun(result)
+}
+
+// finishTurnRun finalizes the active run with the turn's result and then clears
+// it so the next prompt allocates a fresh durable run inside the same
+// conversation. REPL, TUI and headless turns share this lifecycle.
+func (a *App) finishTurnRun(res *query.ResultMessage) {
+	if a == nil || a.platform == nil {
+		return
+	}
+	runID := a.currentRunID()
+	if runID == "" {
+		return
+	}
+	if res == nil {
+		res = &query.ResultMessage{Type: "result", Subtype: "error", IsError: true, Result: "agent run ended without a structured result"}
+	}
+	a.finalizeRunResult(res)
 	a.clearHeadlessRun(runID)
+	// Replace the streaming memory tail with the durable RunEvent projection so
+	// the Web console gets stable runId/seq grouping and a finalized run view.
+	a.refreshLiveTranscriptForConversation(context.Background(), a.currentConversationID())
 }
 
 // clearHeadlessRun releases the active run after a headless Live CLI turn so

@@ -812,7 +812,7 @@ export function BrowserView() {
               </span>
               {browserSessionRemote(s) && (
                 <span className="row-side browser-row-side">
-                  <Pill tone="accent" mono title={t("运行在 Fleet 节点上", "Running on a Fleet node")}>
+                  <Pill tone="accent" mono title={t("运行在远程运行节点上", "Running on a remote runtime")}>
                     {t("远程", "Remote")}
                   </Pill>
                 </span>

@@ -92,9 +92,9 @@ export function NodeFilterSelect({
       className="select"
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      aria-label={t("按机器节点筛选", "Filter by node")}
+      aria-label={t("按运行节点筛选", "Filter by runtime")}
     >
-      <option value="">{t("全部机器节点", "All fleet nodes")}</option>
+      <option value="">{t("全部运行节点", "All runtimes")}</option>
       {list.map((rt) => (
         <option key={rt.id} value={rt.id}>
           @{rt.name} ({roleLabel(rt.role, t)})

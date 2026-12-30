@@ -35,6 +35,9 @@ var (
 	contextReserveFlag    tokenCountValue
 	keepRecentFlag        tokenCountValue
 	taskFlag              string
+	sessionFlag           string
+	continueFlag          bool
+	forkFlag              bool
 	cwdFlag               string
 	autoYesFlag           bool
 	replFlag              bool
@@ -93,6 +96,9 @@ func init() {
 	pf.BoolVarP(&printModeFlag, "print", "p", false, "non-interactive one-shot print mode")
 	pf.BoolVar(&jsonFlag, "json", false, "emit machine-readable JSON events")
 	pf.StringVar(&taskFlag, "task", "", "bind session to an engagement task id")
+	pf.StringVar(&sessionFlag, "session", "", "open an existing durable conversation by id (ses_...)")
+	pf.BoolVar(&continueFlag, "continue", false, "continue the most recent conversation for the bound engagement (or latest globally)")
+	pf.BoolVar(&forkFlag, "fork", false, "start a new conversation under the target engagement seeded with the current messages (the source conversation is kept)")
 	pf.StringVar(&workflowFlag, "workflow", "", "workflow posture: attack | recon | audit | analysis | report")
 	pf.IntVar(&maxTurnsFlag, "max-turns", 0, "optional cap on model turns per prompt (0 = unlimited)")
 	pf.BoolVarP(&autoYesFlag, "yes", "y", false, "auto-approve risky tool confirmations")
@@ -102,7 +108,7 @@ func init() {
 	pf.StringVar(&resumeFlag, "resume", "", "resume an interrupted durable run by ID or 'last'")
 	pf.StringVar(&roeFlag, "roe", "", "path to operator-ratified Rules of Engagement (JSON or YAML)")
 	pf.BoolVar(&readOnlyFlag, "readonly", false, "restrict session strictly to read-only inspection tools; blocks shell, file writes, and active network mutations even with --yes")
-	pf.BoolVar(&sessionContinuousFlag, "session-continuous", false, "keep conversation context across task switches (default: task-isolated)")
+	pf.BoolVar(&sessionContinuousFlag, "session-continuous", false, "deprecated: conversations are preserved by default; maps to --fork semantics across engagement switches")
 	pf.StringVar(&bashSandboxFlag, "bash-sandbox", "", "core Bash OS sandbox mode: off | auto | required (default: auto / PWNTERM_BASH_SANDBOX)")
 	pf.StringSliceVar(&disallowToolsFlag, "disallow-tools", nil, "comma-separated tool names to remove and block")
 	pf.BoolVarP(&verboseFlag, "verbose", "v", false, "show tool activity and verbose diagnostics")
@@ -187,6 +193,10 @@ func buildConfig() *cli.Config {
 		ContextReserveTokens: contextReserveFlag.value,
 		KeepRecentTokens:     keepRecentFlag.value,
 		TaskID:               taskFlag,
+		SessionID:            sessionFlag,
+		ContinueSession:      continueFlag,
+		ForkSession:          forkFlag,
+		OpenExistingSession:  strings.TrimSpace(sessionFlag) != "",
 		AutoApprove:          autoYesFlag,
 		RetryMax:             -1,
 		RetryBaseMs:          -1,

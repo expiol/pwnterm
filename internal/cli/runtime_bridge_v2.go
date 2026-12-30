@@ -478,6 +478,22 @@ func (a *App) ensureActiveRun(ctx context.Context) (string, error) {
 	if a.platform == nil {
 		return "", nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.runMu.Lock()
+	if a.activeRunID != "" {
+		id := a.activeRunID
+		a.runMu.Unlock()
+		return id, nil
+	}
+	a.runMu.Unlock()
+	// A run always belongs to a durable conversation. Ensure it exists before
+	// creating the run so runs.session_id is never empty for new runs.
+	conv, err := a.ensureConversation(ctx)
+	if err != nil {
+		return "", err
+	}
 	a.runMu.Lock()
 	defer a.runMu.Unlock()
 
@@ -486,6 +502,9 @@ func (a *App) ensureActiveRun(ctx context.Context) (string, error) {
 	}
 	store := a.platform.Store()
 	taskID := a.activeTaskID()
+	if taskID == "" {
+		taskID = strings.TrimSpace(conv.TaskID)
+	}
 	roeHash := ""
 	if taskID != "" {
 		if rv, err := store.GetActiveRoE(ctx, taskID); err == nil {
@@ -495,6 +514,8 @@ func (a *App) ensureActiveRun(ctx context.Context) (string, error) {
 	prof := prompt.ResolveProfile(a.effectivePromptProfile(), a.effective.ProviderID, a.effective.BaseURL, a.effective.Model)
 	run, err := store.CreateRun(ctx, platform.Run{
 		TaskID:        taskID,
+		SessionID:     conv.ID,
+		RuntimeID:     a.localRuntimeID(),
 		Kind:          platform.RunKindMain,
 		Status:        platform.RunStatusRunning,
 		ModelID:       a.effective.Model,
@@ -511,7 +532,7 @@ func (a *App) ensureActiveRun(ctx context.Context) (string, error) {
 		Type:      platform.RunEventStarted,
 		Trust:     platform.TrustSystem,
 		SurfaceOp: platform.SurfaceOpMetaOnly,
-		Data:      mustJSONString(map[string]any{"model": run.ModelID, "profile": run.PromptProfile, "task_id": taskID}),
+		Data:      mustJSONString(map[string]any{"model": run.ModelID, "profile": run.PromptProfile, "task_id": taskID, "session_id": run.SessionID, "runtime_id": run.RuntimeID}),
 	})
 	return run.ID, nil
 }
@@ -1410,6 +1431,17 @@ func (a *App) resolveResumeRun(ctx context.Context, spec string) (platform.Run, 
 	store := a.platform.Store()
 	spec = strings.TrimSpace(spec)
 	if spec == "" || strings.EqualFold(spec, "last") || strings.EqualFold(spec, "latest") {
+		// Prefer the active conversation's most recent main run so /resume stays
+		// scoped to the chat the operator is looking at.
+		if cid := a.currentConversationID(); cid != "" {
+			if runs, lerr := store.ListRunsForConversation(ctx, cid, 10); lerr == nil {
+				for _, r := range runs {
+					if r.Kind == "" || r.Kind == platform.RunKindMain {
+						return r, nil
+					}
+				}
+			}
+		}
 		run, err := store.LatestRun(ctx, a.activeTaskID())
 		if err != nil {
 			return platform.Run{}, fmt.Errorf("no previous durable run found to resume")
@@ -1428,14 +1460,37 @@ func (a *App) prepareResumeRun(ctx context.Context, spec string) (platform.Run, 
 	if err != nil {
 		return platform.Run{}, err
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Adopt the run's engagement and conversation before activating it so the
+	// resumed run continues inside its own durable chat session.
+	if run.TaskID != "" {
+		if cur := a.Task(); cur == nil || cur.ID != run.TaskID {
+			if berr := a.bindTask(run.TaskID); berr != nil {
+				return platform.Run{}, berr
+			}
+		}
+	}
+	if run.SessionID != "" && a.currentConversationID() != run.SessionID {
+		if oerr := a.OpenConversation(ctx, run.SessionID); oerr != nil {
+			return platform.Run{}, oerr
+		}
+	} else if run.SessionID != "" {
+		if conv, gerr := a.platform.Store().GetConversation(ctx, run.SessionID); gerr == nil {
+			_ = a.activateConversation(conv, false)
+			if conv.TaskID != "" {
+				if cur := a.Task(); cur == nil || cur.ID != conv.TaskID {
+					if berr := a.bindTask(conv.TaskID); berr != nil {
+						return platform.Run{}, berr
+					}
+				}
+			}
+		}
+	}
 	owner := fmt.Sprintf("pid:%d:session:%s", os.Getpid(), a.sessionID)
 	if _, lerr := a.platform.Store().AcquireLease(ctx, "run:"+run.ID, owner, run.ID, defaultRunLeaseTTL, time.Now().UTC()); lerr != nil {
 		return platform.Run{}, fmt.Errorf("cannot resume run %s: %w", run.ID, lerr)
-	}
-	if run.TaskID != "" && run.TaskID != a.activeTaskID() {
-		if berr := a.bindTask(run.TaskID); berr != nil {
-			return platform.Run{}, berr
-		}
 	}
 	a.runMu.Lock()
 	a.activeRunID = run.ID
@@ -1444,6 +1499,13 @@ func (a *App) prepareResumeRun(ctx context.Context, spec string) (platform.Run, 
 
 	_ = a.platform.Store().UpdateRunStatus(ctx, run.ID, platform.RunStatusRunning, "", "", "", nil)
 	if err := a.rebuildEngine(); err != nil {
+		return platform.Run{}, err
+	}
+	a.setQueryEngineRunID(run.ID)
+	// Interactive /resume must continue the exact model-visible history, so
+	// fold the durable RunEvent log into the engine (Continue does the same for
+	// `pwnterm resume`, but a plain next prompt previously skipped this).
+	if err := a.foldRunEventsIntoEngine(ctx, run.ID); err != nil {
 		return platform.Run{}, err
 	}
 	return run, nil

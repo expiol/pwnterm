@@ -692,13 +692,16 @@ func (a *App) composerPrompt(width int) string {
 	}
 	rule := strings.Repeat("─", width-1)
 	prefix := "❯ "
+	status := a.promptContextLine(width - 1)
+	statusLine := status + "\r\n"
 	if colorEnabled(os.Stdout) {
 		rule = ansiGray + rule + ansiReset
 		prefix = ansiCyan + ansiBold + "❯" + ansiReset + " "
+		statusLine = ansiGray + status + ansiReset + "\r\n"
 	}
 	// The line editor runs with OPOST disabled (raw mode), so a bare "\n"
 	// would only move down without returning to column 0.
-	return rule + "\r\n" + prefix
+	return statusLine + rule + "\r\n" + prefix
 }
 
 // reverseHistorySearch implements Ctrl+R: the current buffer is used as a

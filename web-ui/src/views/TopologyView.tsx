@@ -530,7 +530,7 @@ export function TopologyView({
                   {tk.issueKey} · {tk.name}
                 </option>
               ))}
-              <option value="__fleet__">{t("全局机群拓扑 (Fleet)", "Global Fleet Topology")}</option>
+              <option value="__fleet__">{t("全局运行节点拓扑 (Runtimes)", "Global Runtime Topology")}</option>
             </select>
             <Icon name="chevronDown" size={13} />
           </label>

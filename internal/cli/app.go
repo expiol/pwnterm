@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -66,23 +67,35 @@ type Config struct {
 	KeepRecentTokens     int
 	TaskID               string
 	SessionID            string
-	AutoApprove          bool
-	Fallbacks            string
-	NoRetry              bool
-	RetryMax             int
-	RetryBaseMs          int
-	RetryMaxDelayMs      int
-	ProviderRetries      int
-	ProxyURL             string
-	ProxyIncludeLLM      bool
-	ResumeRunID          string
-	RoEFile              string
-	PromptProfile        string
-	ReadOnly             bool
-	DisallowedTools      []string
-	// SessionContinuous keeps conversation context across task switches. The
-	// default is task-isolated: switching tasks resets messages, taint and
-	// cost accumulators so one engagement cannot leak into another.
+	// ContinueSession opens the most recent durable conversation for the bound
+	// engagement (or globally when no engagement is bound).
+	ContinueSession bool
+	// ForkSession creates a new conversation under the target engagement seeded
+	// with the current message surface; the source conversation is preserved.
+	ForkSession bool
+	// OpenExistingSession makes an explicit Config.SessionID fail when the
+	// conversation does not exist (used by the `--session` flag). Legacy
+	// callers that only set SessionID keep the historical open-or-create
+	// behavior so explicit session IDs remain honored.
+	OpenExistingSession bool
+	AutoApprove         bool
+	Fallbacks           string
+	NoRetry             bool
+	RetryMax            int
+	RetryBaseMs         int
+	RetryMaxDelayMs     int
+	ProviderRetries     int
+	ProxyURL            string
+	ProxyIncludeLLM     bool
+	ResumeRunID         string
+	RoEFile             string
+	PromptProfile       string
+	ReadOnly            bool
+	DisallowedTools     []string
+	// SessionContinuous is deprecated. Conversations are now preserved by
+	// default; task switches open the target engagement's own conversation.
+	// When set it maps to fork semantics: the current message surface is
+	// branched into a new conversation under the target engagement.
 	SessionContinuous bool
 	// BashSandbox is off|auto|required for the core Bash tool. Empty reads
 	// PWNTERM_BASH_SANDBOX; default auto (sandbox when available).
@@ -132,6 +145,9 @@ type App struct {
 	prePlanMode       types.PermissionMode
 	approvedScopes    map[string]bool
 	sessionID         string
+	convMu            sync.RWMutex
+	conversation      *platform.Conversation
+	pendingSeedMsgs   []types.Message
 	lineHistory       []string
 	pendingPrompt     string
 	promptHook        func(label string, secret bool) (string, error)
@@ -314,17 +330,15 @@ func (a *App) Initialize() error {
 	if strings.TrimSpace(a.config.SessionID) != "" {
 		a.sessionID = a.config.SessionID
 	} else {
-		a.sessionID = utils.GeneratePrefixedID("session_")
+		a.sessionID = utils.GeneratePrefixedID(platform.ConversationIDPrefix)
 	}
 	if a.platform, err = openPlatform(layout.PlatformFile); err != nil {
 		// Workspace is optional; the CLI still runs without it.
 		a.platform = nil
 	} else {
 		a.runRecorder = newStoreRunRecorder(a, a.platform.Store())
-		if a.config.TaskID != "" {
-			if err := a.bindTask(a.config.TaskID); err != nil {
-				return err
-			}
+		if err := a.initializeConversation(); err != nil {
+			return err
 		}
 		if err := a.applyCLIProvidedRoE(); err != nil {
 			return err
@@ -363,7 +377,11 @@ func (a *App) Initialize() error {
 		}
 		return res.DistilledText
 	})
-	return a.rebuildEngine()
+	if err := a.rebuildEngine(); err != nil {
+		return err
+	}
+	a.applyPendingSeedMessages()
+	return nil
 }
 
 func (a *App) initEgressGateway() error {
@@ -1080,22 +1098,21 @@ func parsePermissionMode(mode string) types.PermissionMode {
 	}
 }
 
-// bindTask loads a task and associates this session with it.
+// bindTask loads an engagement and associates the active conversation with it.
+//
+// Conversations are preserved across engagement switches: an unbound
+// conversation is bound to the target task, while a conversation already
+// bound to another task stays intact and the target engagement's most recent
+// conversation (or a fresh one) becomes active. The previous run is closed
+// and only a real conversation switch resets the query engine.
 func (a *App) bindTask(taskID string) error {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		a.taskMu.RLock()
 		prev := a.task
 		a.taskMu.RUnlock()
-		// Unbinding must also clear the durable session_id mapping, otherwise
-		// TaskForSession (and any legacy session-based attribution) would keep
-		// resolving the old task after the operator unbound it. Fail closed: if
-		// the DB update fails, keep the in-memory binding intact.
-		if prev != nil && a.platform != nil {
-			if err := a.platform.Store().SetTaskSession(context.Background(), prev.ID, ""); err != nil {
-				return fmt.Errorf("clear session binding for task %s: %w", prev.ID, err)
-			}
-		}
+		// Unbinding keeps the durable conversation intact. Conversation task
+		// binding is immutable, so the chat history is never silently dropped.
 		a.taskMu.Lock()
 		a.task = nil
 		a.taskMu.Unlock()
@@ -1118,7 +1135,9 @@ func (a *App) bindTask(taskID string) error {
 	if a.platform == nil {
 		return fmt.Errorf("workspace database is unavailable")
 	}
-	task, err := a.platform.Store().GetTask(context.Background(), taskID)
+	ctx := context.Background()
+	store := a.platform.Store()
+	task, err := store.GetTask(ctx, taskID)
 	if err != nil {
 		return fmt.Errorf("load task %s: %w", taskID, err)
 	}
@@ -1126,47 +1145,93 @@ func (a *App) bindTask(taskID string) error {
 	prev := a.task
 	a.taskMu.RUnlock()
 	if prev != nil && prev.ID != task.ID {
-		// Task switch: drop the previous task's pending C2/plugin/tool approval tickets. Its
-		// session_id is cleared by SetTaskSession below (one task per session).
+		// Engagement switch: drop the previous task's pending C2/plugin/tool
+		// approval tickets. The previous conversation and its run history remain.
 		if a.c2Broker != nil {
 			a.c2Broker.DropApprovalsForTask(prev.ID)
 		}
 		a.dropPluginInstallApprovals()
 		a.dropToolInstallApprovals()
 	}
-	if err := a.platform.Store().SetTaskSession(context.Background(), task.ID, a.sessionID); err != nil {
+	conv, err := a.ensureConversation(ctx)
+	if err != nil {
 		return err
 	}
+	switchedConversation := false
+	switch {
+	case strings.TrimSpace(conv.TaskID) == task.ID:
+		// Already bound to this engagement; keep the conversation and make it
+		// the task's active session pointer.
+		if err := store.SetTaskSession(ctx, task.ID, conv.ID); err != nil {
+			return err
+		}
+	case strings.TrimSpace(conv.TaskID) == "":
+		// Brand-new or previously unbound conversation: bind it in place so the
+		// current message surface continues into the target engagement.
+		bound, berr := store.BindConversationToTask(ctx, conv.ID, task.ID, a.localRuntimeID())
+		if berr != nil {
+			return berr
+		}
+		a.cacheConversation(bound)
+	default:
+		// Current conversation belongs to another engagement. Keep it untouched
+		// and open the target engagement's latest conversation, or create one.
+		switchedConversation = true
+		if a.config != nil && a.config.SessionContinuous {
+			// Deprecated --session-continuous maps to fork semantics.
+			source := conv
+			if _, ferr := a.forkConversation(ctx, &source, task.ID, ""); ferr != nil {
+				return ferr
+			}
+		} else {
+			targetConv, lerr := store.LatestConversationForTask(ctx, task.ID)
+			if lerr != nil {
+				if !errors.Is(lerr, platform.ErrNotFound) {
+					return lerr
+				}
+				targetConv, lerr = store.CreateConversation(ctx, platform.Conversation{
+					TaskID:    task.ID,
+					RuntimeID: a.localRuntimeID(),
+				})
+				if lerr != nil {
+					return lerr
+				}
+			}
+			if strings.TrimSpace(targetConv.TaskID) == "" {
+				if bound, berr := store.BindConversationToTask(ctx, targetConv.ID, task.ID, a.localRuntimeID()); berr == nil {
+					targetConv = bound
+				}
+			}
+			if err := store.SetTaskSession(ctx, task.ID, targetConv.ID); err != nil {
+				return err
+			}
+			// Switching to a different engagement closes out the previous run
+			// so the next prompt allocates a run owned by the target task.
+			a.closeActiveRunOnTaskChange("task_switched")
+			if err := a.activateConversation(targetConv, true); err != nil {
+				return err
+			}
+			a.seedEngineMessages(a.conversationSurface(ctx, targetConv.ID))
+		}
+	}
 	if task.Status == platform.TaskQueued || task.Status == platform.TaskPaused {
-		if updated, serr := a.platform.Store().SetTaskStatus(context.Background(), task.ID, platform.TaskRunning); serr == nil {
+		if updated, serr := store.SetTaskStatus(ctx, task.ID, platform.TaskRunning); serr == nil {
 			task = updated
 		}
 	}
 	a.taskMu.Lock()
 	a.task = &task
 	a.taskMu.Unlock()
-	a.config.TaskID = task.ID
-	if prev != nil && prev.ID != task.ID {
-		// Switching to a different engagement task closes out the previous task's
-		// durable run and clears QueryEngine.RunID so subsequent turns/prompts
-		// allocate a fresh run owned by task.ID without cross-task rollout leaks.
-		a.closeActiveRunOnTaskChange("task_switched")
-		if a.config == nil || !a.config.SessionContinuous {
-			// Default: task-isolated. Drop the previous task's message surface,
-			// taint state and ToolSearch-loaded tools so one engagement cannot leak
-			// into another. Operators can opt into session continuity explicitly.
-			a.resetSessionTaint()
-			if a.toolLoader != nil {
-				a.toolLoader.ResetLoaded()
-			}
-			if err := a.resetEngine(); err != nil {
-				return err
-			}
+	if a.config != nil {
+		a.config.TaskID = task.ID
+	}
+	if !switchedConversation {
+		// If the active run started unbound (Turn-0) and bound an engagement
+		// mid-run via configure_engagement, adopt the run and its JSONL rollout
+		// onto task.ID.
+		if curRunID := a.currentRunID(); curRunID != "" {
+			_, _ = store.BindRunToTask(ctx, curRunID, task.ID)
 		}
-	} else if curRunID := a.currentRunID(); curRunID != "" && a.platform != nil && a.platform.Store() != nil {
-		// If the active run started unbound (Turn-0) and bound an engagement mid-run
-		// via configure_engagement, adopt the run and its JSONL rollout onto task.ID.
-		_, _ = a.platform.Store().BindRunToTask(context.Background(), curRunID, task.ID)
 	}
 	// Task binding changed: kill adapter sessions no longer authorized for the
 	// newly bound task. Re-authorization launches lazily on the next turn.

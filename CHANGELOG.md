@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.12.0] - 2026-12-30
+
+### Added
+
+- Durable **Conversation (Session)** model: `conversations` table, `runs.session_id`/`runtime_id`, migration and legacy backfill. An Engagement (Task/PWN-N) can now own multiple conversations; Runs belong to a conversation; Engagements remain the sole authorization/evidence boundary.
+- CLI session lifecycle: `--session <id>`, `--continue`, `--fork`, `/sessions`, `/session open|new|rename|fork`, `/new`, and `/engagement` (with `/task` compatibility). Task switching preserves the old conversation and opens the target engagement's latest/new conversation instead of destroying context.
+- Web **Run Console** (formerly Live CLI) with a page-level context bar for Engagement / Session / current Run, searchable task switching with confirmation, session list/new/rename, run history/transcript viewer, run-grouped live stream, explicit runtime selection for dispatch, and deep links for runtime/task/session/run.
+- Banner/prompt now show engagement, session and run; unbound sessions display `unscoped, no RoE` instead of `scope auto`.
+- TUI/REPL/headless/print run finalization is unified, and interactive `/resume` folds RunEvent history.
+
+### Changed
+
+- Web terminology: Live CLI → Run Console, Fleet → Runtimes; Issue “CLI” tab → “Runs”; “Run on CLI” → “Dispatch run” with explicit runtime selection and side-effect confirmation.
+- `--session-continuous` is deprecated; conversations are preserved across engagement switches by default and the flag maps to fork semantics.
+- `/task use` and `/engagement use` no longer unconditionally reset the query engine; only a real conversation switch resets context and seeds the target conversation's RunEvent surface.
+
+### Fixed
+
+- Switching engagement no longer silently destroys the current chat; old conversations and their RunEvent history remain available.
+- CLI TUI/REPL turns no longer leave runs stuck in `running`; resume in interactive mode restores the folded surface.
+- Legacy runs without a session are backfilled into `ses_legacy_<runID>` conversations without modifying evidence provenance.
+
 ## [3.11.2] - 2026-12-30
 
 ### Changed

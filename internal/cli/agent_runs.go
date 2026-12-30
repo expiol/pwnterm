@@ -344,8 +344,24 @@ func (a *App) createSubAgentDurableRun(ctx context.Context, agentRun types.Agent
 		}
 	}
 	prof := prompt.ResolveProfile(a.effectivePromptProfile(), a.effective.ProviderID, a.effective.BaseURL, defaultModel)
+	// Sub-agent runs belong to the same durable conversation as their parent
+	// (or the active conversation when there is no parent run).
+	sessionID := ""
+	if strings.TrimSpace(parentRunID) != "" {
+		if parentRun, perr := store.GetRun(ctx, parentRunID); perr == nil {
+			sessionID = strings.TrimSpace(parentRun.SessionID)
+		}
+	}
+	if sessionID == "" {
+		if conv, cerr := a.ensureConversation(ctx); cerr == nil {
+			sessionID = conv.ID
+		}
+	}
+	runtimeID := a.localRuntimeID()
 	created, err := store.CreateRun(ctx, platform.Run{
 		TaskID:        taskID,
+		SessionID:     sessionID,
+		RuntimeID:     runtimeID,
 		ParentRunID:   parentRunID,
 		Kind:          platform.RunKindSubagent,
 		Status:        platform.RunStatusRunning,
@@ -364,6 +380,8 @@ func (a *App) createSubAgentDurableRun(ctx context.Context, agentRun types.Agent
 		"model":         defaultModel,
 		"profile":       string(prof.ID),
 		"task_id":       taskID,
+		"session_id":    sessionID,
+		"runtime_id":    runtimeID,
 		"parent_run_id": parentRunID,
 	})
 	_, _ = store.AppendRunEvent(ctx, platform.RunEvent{
