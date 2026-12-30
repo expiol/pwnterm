@@ -59,6 +59,7 @@ type Config struct {
 	TLSAutoDir        string // Directory for auto-generated TLS cert/key
 	TLSClientCAFile   string // Optional mTLS client CA PEM
 	InsecureAllowHTTP bool   // Explicit override for reverse-proxy / WireGuard / Tailscale tunnels
+	CookieSecretFile  string // Optional persistent session-signing secret (~/.pwnterm/cookie-secret.hex)
 
 	// UpdateMode controls how POST /api/v1/update/apply finalizes an update:
 	// "restart" (standalone hub/daemon re-execs or exits for supervisor),
@@ -157,7 +158,7 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 
-	guard, err := newAccessGuard(cfg.AuthToken, tlsEnabled, cfg.AllowedCIDRs, cfg.AllowedOrigins)
+	guard, err := newAccessGuardWithSecretFile(cfg.AuthToken, tlsEnabled, cfg.AllowedCIDRs, cfg.AllowedOrigins, cfg.CookieSecretFile)
 	if err != nil {
 		return nil, err
 	}
@@ -514,6 +515,12 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
+		// Sliding session renewal: only when a valid cookie is inside the
+		// renewal window. The cookie value (and therefore the CSRF token)
+		// changes; the Web UI refreshes its CSRF token on the next 403 retry.
+		if s.guard.shouldRenewSessionCookie(r) {
+			s.setSessionCookie(w, s.sessionSameSite())
+		}
 		next(w, r)
 	})
 }
@@ -606,16 +613,21 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.guard.recordAuthResult(r.RemoteAddr, true)
 
-	sameSite := http.SameSiteStrictMode
-	if len(s.guard.allowedHosts) > 0 && s.tlsEnabled {
-		sameSite = http.SameSiteNoneMode
-	}
+	sameSite := s.sessionSameSite()
 	cookieVal := s.setSessionCookie(w, sameSite)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated": true,
 		"username":      username,
 		"csrfToken":     s.guard.mintCSRFTokenForValue(cookieVal),
 	})
+}
+
+// sessionSameSite matches the cookie attributes used by login and renewal.
+func (s *Server) sessionSameSite() http.SameSite {
+	if len(s.guard.allowedHosts) > 0 && s.tlsEnabled {
+		return http.SameSiteNoneMode
+	}
+	return http.SameSiteStrictMode
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter, sameSite http.SameSite) string {

@@ -71,11 +71,17 @@ export function LoginView() {
             </Field>
           </>
         ) : (
-          <Field label={t("访问密钥", "Access token")} hint={t("来自 /remote 或 pwnterm hub", "From /remote or pwnterm hub")}>
+          <Field
+            label={t("访问密钥", "Access token")}
+            hint={t(
+              "来自 /remote 或 pwnterm hub；支持 ap_... 或旧版 64 位 hex token",
+              "From /remote or pwnterm hub; ap_... or a legacy 64-char hex token"
+            )}
+          >
             <input
               className="input mono"
               type="password"
-              placeholder="ap_…"
+              placeholder="ap_… / 64-hex"
               autoComplete="off"
               value={token}
               onChange={(e) => setToken(e.target.value)}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -352,6 +353,7 @@ func runDaemonCmd(cmd *cobra.Command, args []string) error {
 		ListenAddr:        daemonListenFlag,
 		AuthToken:         authToken,
 		WebBundleDir:      bundleDir,
+		CookieSecretFile:  filepath.Join(layout.Home, "cookie-secret.hex"),
 		Version:           version,
 		AllowedCIDRs:      daemonAllowCIDRFlag,
 		AllowedOrigins:    daemonCORSOriginFlag,
@@ -510,6 +512,7 @@ func runHubCmd(cmd *cobra.Command, args []string) error {
 		AuthToken:        authToken,
 		HubMode:          true,
 		WebBundleDir:     bundleDir,
+		CookieSecretFile: filepath.Join(layout.Home, "cookie-secret.hex"),
 		Version:          version,
 		PublicURL:        strings.TrimSpace(hubPublicURLFlag),
 		AllowedCIDRs:     hubAllowCIDRFlag,

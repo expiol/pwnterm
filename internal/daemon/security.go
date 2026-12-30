@@ -27,10 +27,14 @@ import (
 )
 
 const (
-	sessionCookieName    = "ap_session"
-	csrfHeaderName       = "X-PwnTerm-CSRF"
-	uiHeaderName         = "X-PwnTerm-UI"
-	sessionTTL           = 12 * time.Hour
+	sessionCookieName = "ap_session"
+	csrfHeaderName    = "X-PwnTerm-CSRF"
+	uiHeaderName      = "X-PwnTerm-UI"
+	sessionTTL        = 12 * time.Hour
+	// Renew a valid session when less than this much lifetime remains, so an
+	// active operator is not logged out at the fixed 12h mark. Idle sessions
+	// still expire at sessionTTL.
+	sessionRenewWindow   = 3 * time.Hour
 	maxFailedAuthPerIP   = 5
 	authLockoutWindow    = 5 * time.Minute
 	authFailureResetSpan = 5 * time.Minute
@@ -204,6 +208,13 @@ type accessGuard struct {
 }
 
 func newAccessGuard(token string, tlsEnabled bool, allowedCIDRs, allowedOrigins []string) (*accessGuard, error) {
+	return newAccessGuardWithSecretFile(token, tlsEnabled, allowedCIDRs, allowedOrigins, "")
+}
+
+// newAccessGuardWithSecretFile is newAccessGuard plus optional persistent
+// cookie-secret storage. The daemon passes ~/.pwnterm/cookie-secret.hex so
+// sessions survive full service restarts without a server-specific env var.
+func newAccessGuardWithSecretFile(token string, tlsEnabled bool, allowedCIDRs, allowedOrigins []string, secretFile string) (*accessGuard, error) {
 	var secret [32]byte
 	if hexStr := strings.TrimSpace(os.Getenv("PWNTERM_COOKIE_SECRET_HEX")); hexStr != "" {
 		if decoded, derr := hex.DecodeString(hexStr); derr == nil && len(decoded) == 32 {
@@ -211,6 +222,8 @@ func newAccessGuard(token string, tlsEnabled bool, allowedCIDRs, allowedOrigins 
 		} else if _, rerr := rand.Read(secret[:]); rerr != nil {
 			return nil, rerr
 		}
+	} else if loaded, ok := loadOrCreateCookieSecretFile(secretFile); ok {
+		copy(secret[:], loaded)
 	} else if _, rerr := rand.Read(secret[:]); rerr != nil {
 		return nil, rerr
 	}
@@ -253,6 +266,33 @@ func newAccessGuard(token string, tlsEnabled bool, allowedCIDRs, allowedOrigins 
 		allowedHosts: origins,
 		attempts:     make(map[string]*ipAttempt),
 	}, nil
+}
+
+// loadOrCreateCookieSecretFile loads a 32-byte hex cookie secret, creating it
+// with 0600 permissions when absent. Empty paths, malformed files and I/O
+// failures return ok=false so the caller can fall back to an ephemeral secret.
+func loadOrCreateCookieSecretFile(path string) ([]byte, bool) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, false
+	}
+	if raw, err := os.ReadFile(path); err == nil {
+		if decoded, derr := hex.DecodeString(strings.TrimSpace(string(raw))); derr == nil && len(decoded) == 32 {
+			return decoded, true
+		}
+		return nil, false
+	}
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return nil, false
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, false
+	}
+	if err := os.WriteFile(path, []byte(hex.EncodeToString(buf[:])+"\n"), 0o600); err != nil {
+		return nil, false
+	}
+	return buf[:], true
 }
 
 func clientIPFromAddr(remoteAddr string) string {
@@ -325,30 +365,55 @@ func (g *accessGuard) verifyToken(candidate string) bool {
 }
 
 func (g *accessGuard) mintSessionCookieValue() string {
-	exp := strconv.FormatInt(time.Now().Add(sessionTTL).Unix(), 10)
+	return g.mintSessionCookieValueAt(time.Now().Add(sessionTTL))
+}
+
+// mintSessionCookieValueAt signs an explicit expiry; tests use it to exercise
+// the renewal window without sleeping.
+func (g *accessGuard) mintSessionCookieValueAt(expiry time.Time) string {
+	exp := strconv.FormatInt(expiry.Unix(), 10)
 	mac := hmac.New(sha256.New, g.cookieSecret)
 	_, _ = mac.Write([]byte("session:" + exp))
 	sig := hex.EncodeToString(mac.Sum(nil))
 	return exp + "." + sig
 }
 
-func (g *accessGuard) verifySessionCookie(r *http.Request) bool {
+func (g *accessGuard) sessionCookieExpiry(r *http.Request) (time.Time, bool) {
 	c, err := r.Cookie(sessionCookieName)
 	if err != nil || c.Value == "" {
-		return false
+		return time.Time{}, false
 	}
 	expStr, sigHex, ok := strings.Cut(c.Value, ".")
 	if !ok {
-		return false
+		return time.Time{}, false
 	}
 	expUnix, err := strconv.ParseInt(expStr, 10, 64)
 	if err != nil || time.Now().Unix() > expUnix {
-		return false
+		return time.Time{}, false
 	}
 	mac := hmac.New(sha256.New, g.cookieSecret)
 	_, _ = mac.Write([]byte("session:" + expStr))
 	expectedSig := hex.EncodeToString(mac.Sum(nil))
-	return subtle.ConstantTimeCompare([]byte(sigHex), []byte(expectedSig)) == 1
+	if subtle.ConstantTimeCompare([]byte(sigHex), []byte(expectedSig)) != 1 {
+		return time.Time{}, false
+	}
+	return time.Unix(expUnix, 0), true
+}
+
+func (g *accessGuard) verifySessionCookie(r *http.Request) bool {
+	_, ok := g.sessionCookieExpiry(r)
+	return ok
+}
+
+// shouldRenewSessionCookie reports whether a valid session is inside the
+// renewal window. It never renews an expired or invalid cookie.
+func (g *accessGuard) shouldRenewSessionCookie(r *http.Request) bool {
+	expiry, ok := g.sessionCookieExpiry(r)
+	if !ok {
+		return false
+	}
+	remaining := time.Until(expiry)
+	return remaining > 0 && remaining <= sessionRenewWindow
 }
 
 func (g *accessGuard) mintCSRFTokenForValue(sessionVal string) string {

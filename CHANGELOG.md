@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.11.1] - 2026-12-30
+
+### Fixed
+
+- `/remote` session cookies now use sliding renewal: a valid session with less than 3 hours remaining is reissued for another 12 hours on an authenticated request, so active operators are not logged out at the fixed expiry mark while idle sessions still expire.
+- The daemon now persists its 32-byte session-signing secret at `~/.pwnterm/cookie-secret.hex` (mode 0600) by default, so `ap_session` cookies survive full service restarts and updates even without a server-specific `PWNTERM_COOKIE_SECRET_HEX` environment variable. `PWNTERM_COOKIE_SECRET_HEX` still takes precedence when explicitly set.
+- The `/remote` login form now says it accepts both `ap_...` and legacy 64-character hex daemon tokens, matching the token file format used by older installs.
+
 ## [3.11.0] - 2026-12-30
 
 ### Added
