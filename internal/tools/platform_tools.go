@@ -354,9 +354,13 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 	if aerr2 != nil {
 		return nil, fmt.Errorf("invalid assumptions: %w", aerr2)
 	}
-	claimType, claimOK := platform.NormalizeClaimType(input.ClaimType)
-	if !claimOK {
-		return nil, fmt.Errorf("invalid claim_type %q", input.ClaimType)
+	claimType := ""
+	if strings.TrimSpace(input.ClaimType) != "" {
+		normalized, claimOK := platform.NormalizeClaimType(input.ClaimType)
+		if !claimOK {
+			return nil, fmt.Errorf("invalid claim_type %q", input.ClaimType)
+		}
+		claimType = normalized
 	}
 	taskID, err := t.set.resolveTask(input.TaskID)
 	if err != nil {

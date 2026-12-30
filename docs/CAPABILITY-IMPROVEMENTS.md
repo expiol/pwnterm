@@ -13,6 +13,8 @@ The evidence-sufficiency slice is documented in
 [P1-EVIDENCE-SUFFICIENCY.md](P1-EVIDENCE-SUFFICIENCY.md).
 The consolidated architecture methodology and implementation status are in
 [HARNESS-ARCHITECTURE.md](HARNESS-ARCHITECTURE.md).
+The first P2 read-only exploration projection slice is documented in
+[P2-EXPLORATION-PROJECTION.md](P2-EXPLORATION-PROJECTION.md).
 
 The goal was not to add defensive prompt text. Each change came from an observed
 model/tool interaction: a wrong field name, a missed search, a browser promise that was

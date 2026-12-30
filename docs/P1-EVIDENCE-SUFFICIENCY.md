@@ -26,12 +26,15 @@ enriched on read and appear in finding JSON.
 
 - A supplied `quote` must match at least one bound supporting evidence record;
   otherwise the finding stays candidate with a quote gap.
-- A high/critical `authz`/`authn` finding requires both a verbatim quote and
-  bound control evidence with `trust=target`. Without them it stays candidate.
+- Every high/critical finding with an explicit `claim_type` requires a verbatim
+  quote; deterministic-oracle verification is a stronger proof and is exempted.
+  A high/critical `authz`/`authn` finding additionally requires bound control
+  evidence with `trust=target`. Without them it stays candidate.
 - Any `authz`/`authn` claim without a control request or control evidence stays
   candidate.
 - High/critical findings with a claim type are not verified when a trusted
-  contradictory evidence row exists (operator override is not yet exposed).
+  contradictory evidence row exists unless an operator records an audited
+  contradiction override.
 - Legacy findings without a `claim_type` keep the historical per-evidence
   semantics, preserving compatibility with existing workspaces/tests.
 - Derived `proofLevel` is one of `none`, `single_evidence`, `quote_bound`,
@@ -111,6 +114,21 @@ supplemental note, records an activity entry, and is reflected as
 `contradictionOverride` in verification truth. It is never exposed as an agent
 tool.
 
+## Opt-in scheduler verifier role
+
+An independent, read-only verifier pass can be enabled explicitly:
+
+```bash
+PWNTERM_SCHEDULER_VERIFIER=1 pwnterm ...
+```
+
+It runs at most once per scheduler task loop when candidate findings exist,
+creates a `verifier` run in the run tree, and uses a restricted toolset
+(inspection, `run_oracle`, `record_evidence`) with no Bash/file-write/
+`report_finding`/`update_hypothesis`/`record_retest`/`goal_met`/scope tools.
+It cannot promote a finding by itself; deterministic oracle results or operator
+authority remain the only promotion paths. Default is off.
+
 ## Operator adjudication and ESR/UBQ
 
 Operators can adjudicate a finding's real-world validity/support:
@@ -170,9 +188,8 @@ runs; summing every run would double count.
 
 ## Remaining P1 work
 
-- Dedicated verifier/retester agent role in the scheduler (the operator-driven
-  clean-room replay, retester primitive and `finding retest` wrapper are now
-  available).
+- Broader verifier scheduling controls (currently one opt-in pass per task loop;
+  no per-finding retest loop or task-config/Web UI switch).
 - Broader benchmark adjudication and external benchmark integration.
 
 ## Deployment

@@ -18,6 +18,7 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 - Operator-only `pwnterm finding adjudicate <id> --verdict ... --reason ...` records TP/TP-extra/weak/debatable/FP/unsupported adjudication; `finding audit` now reports ESR and UBQ alongside proof-level coverage.
 - `pwnterm finding retest <id>` re-exports a verified finding's latest proof capsule, replays it through the scope/RoE gateway, and records AddRetest plus redacted replay traffic without promoting evidence/verification.
 - `finding audit` now reports token/cost-to-verified metrics from top-level runs, alongside ESR/UBQ and proof-level coverage.
+- All high/critical findings with an explicit `claim_type` now require a verbatim quote (deterministic-oracle verification is exempt); `PWNTERM_SCHEDULER_VERIFIER=1` enables an opt-in independent read-only verifier run with a restricted toolset.
 
 ## [3.10.0] - 2026-12-30
 

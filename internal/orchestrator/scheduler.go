@@ -39,6 +39,7 @@ const (
 	EventTaskStarted       = "task_started"
 	EventPlannerPass       = "planner_pass"
 	EventChallengerPass    = "challenger_pass"
+	EventVerifierPass      = "verifier_pass"
 	EventSteeringApplied   = "steering_applied"
 	EventBranchStarted     = "branch_started"
 	EventBranchCompleted   = "branch_completed"
@@ -59,6 +60,10 @@ const (
 	RolePlanner    = "planner"
 	RoleChallenger = "challenger"
 	RoleWorker     = "worker"
+	// RoleVerifier is an independent, read-only verification pass over candidate
+	// findings. It is opt-in (PWNTERM_SCHEDULER_VERIFIER=1) and never promotes a
+	// finding by itself: only deterministic oracles or operator authority can.
+	RoleVerifier = "verifier"
 
 	challengerFruitlessThreshold = 6
 )
@@ -121,6 +126,10 @@ type runningTask struct {
 	lastChallengerAtBranchCount int
 	lastKnownFindings           int
 	findingsBaselineInit        bool
+
+	// verifierPassRan makes the opt-in verifier pass run at most once per
+	// scheduler loop invocation (a restart starts a fresh runningTask).
+	verifierPassRan atomic.Bool
 }
 
 func (rt *runningTask) getRootRunID() string {
@@ -548,6 +557,11 @@ func (s *Scheduler) runTaskLoop(ctx context.Context, rt *runningTask) {
 				s.emit(Event{Kind: EventTaskError, TaskID: rt.taskID, Title: "盲点挑战者复盘异常", Detail: err.Error()})
 			}
 		}
+
+		// 2c. Opt-in independent Verifier pass (PWNTERM_SCHEDULER_VERIFIER=1):
+		// run at most once per task when candidate findings exist. This never
+		// changes the default scheduler behaviour and never promotes a finding.
+		s.maybeRunVerifierPass(ctx, rt, freshTask)
 
 		// 3. Check pending hypotheses; if none exist, run a Planner pass to seed or conclude
 		pending, _ := store.ListHypotheses(ctx, rt.taskID, platform.HypothesisPending, 500)

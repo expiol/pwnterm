@@ -79,7 +79,7 @@ func TestFindingSufficiencyQuoteControlAndContradiction(t *testing.T) {
 	verifyEvidence(t, store, task.ID, contradicted.ID, VerifierOperator, "contradicted")
 	strict := Finding{
 		TaskID: task.ID, Title: "strict contradiction", Severity: SeverityHigh, Status: FindingCandidate,
-		ClaimType: ClaimTypeOther,
+		ClaimType: ClaimTypeOther, Quote: "QUOTE_OK",
 	}
 	strict, err = store.CreateFinding(ctx, strict)
 	if err != nil {
@@ -130,7 +130,7 @@ func TestFindingSufficiencyQuoteControlAndContradiction(t *testing.T) {
 	if summary.TotalFindings != 5 || summary.Verified != 2 || summary.Candidates != 3 {
 		t.Fatalf("summary totals = %+v", summary)
 	}
-	if summary.QuoteVerified != 2 || summary.ControlVerified != 1 {
+	if summary.QuoteVerified != 3 || summary.ControlVerified != 1 {
 		t.Fatalf("summary quote/control = %+v", summary)
 	}
 	if summary.AuthzFindings != 2 || summary.AuthzVerified != 1 || summary.AuthzVerifiedWithControl != 1 {
@@ -188,5 +188,60 @@ func TestFindingSufficiencyQuoteControlAndContradiction(t *testing.T) {
 	}
 	if summary.CostToVerifiedUSD != 0.05 || summary.CostToVerifiedCNY != 0.35 || summary.TokensToVerified != 60 {
 		t.Fatalf("cost-to-verified = %+v", summary)
+	}
+}
+
+func TestHighSeverityQuoteRequirementAndOracleExemption(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	task, err := store.CreateTask(ctx, CreateTaskInput{Goal: "quote policy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	support := addTrustedEvidence(t, store, task.ID, "PROOF_LITERAL")
+	verifyEvidence(t, store, task.ID, support.ID, VerifierOperator, "verified")
+
+	noQuote := Finding{
+		TaskID: task.ID, Title: "high without quote", Severity: SeverityHigh, Status: FindingCandidate,
+		ClaimType: ClaimTypeOther,
+	}
+	noQuote, err = store.CreateFinding(ctx, noQuote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkFindingEvidence(t, store, noQuote.ID, support.ID)
+	truth, _ := store.EvaluateFindingVerification(ctx, noQuote)
+	if truth.Verified || !strings.Contains(truth.Reason, "quote") {
+		t.Fatalf("high without quote truth = %+v", truth)
+	}
+
+	withQuote := Finding{
+		TaskID: task.ID, Title: "high with quote", Severity: SeverityHigh, Status: FindingCandidate,
+		ClaimType: ClaimTypeOther, Quote: "PROOF_LITERAL",
+	}
+	withQuote, err = store.CreateFinding(ctx, withQuote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkFindingEvidence(t, store, withQuote.ID, support.ID)
+	truth, _ = store.EvaluateFindingVerification(ctx, withQuote)
+	if !truth.Verified || !truth.QuoteVerified {
+		t.Fatalf("high with quote truth = %+v", truth)
+	}
+
+	oracleEvidence := addTrustedEvidence(t, store, task.ID, "ORACLE_PROOF")
+	verifyEvidence(t, store, task.ID, oracleEvidence.ID, VerifierDeterministicRule, "verified")
+	oracleFinding := Finding{
+		TaskID: task.ID, Title: "oracle verified high", Severity: SeverityHigh, Status: FindingCandidate,
+		ClaimType: ClaimTypeOther,
+	}
+	oracleFinding, err = store.CreateFinding(ctx, oracleFinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkFindingEvidence(t, store, oracleFinding.ID, oracleEvidence.ID)
+	truth, _ = store.EvaluateFindingVerification(ctx, oracleFinding)
+	if !truth.Verified {
+		t.Fatalf("deterministic oracle should exempt quote requirement: %+v", truth)
 	}
 }

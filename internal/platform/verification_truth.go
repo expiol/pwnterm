@@ -499,7 +499,16 @@ func (l *verificationLedger) findingTruth(f Finding) FindingVerification {
 			}
 		}
 		if FindingRequiresQuote(f) && strings.TrimSpace(f.Quote) == "" {
-			gaps = append(gaps, "high/critical auth/authz claim requires a verbatim quote from bound evidence")
+			oracleVerified := false
+			for _, by := range truth.VerifiedBy {
+				if by == VerifierDeterministicRule {
+					oracleVerified = true
+					break
+				}
+			}
+			if !oracleVerified {
+				gaps = append(gaps, "high/critical finding requires a verbatim quote from bound evidence")
+			}
 		}
 		if strings.TrimSpace(f.Quote) != "" && !truth.QuoteVerified {
 			gaps = append(gaps, "quote not found verbatim in supporting evidence")

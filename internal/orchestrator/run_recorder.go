@@ -17,7 +17,7 @@ const schedulerColdArtifactThreshold = 16 * 1024
 
 // schedulerRunRecorder persists full 2.0 event-sourced trajectories, safe-point
 // checkpoints, attempt ledgers, and cold raw-output artifacts for autonomous
-// Planner, Challenger, and Hypothesis Branch Worker runs.
+// Planner, Challenger, Verifier, and Hypothesis Branch Worker runs.
 type schedulerRunRecorder struct {
 	store  *platform.Store
 	taskID string

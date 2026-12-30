@@ -103,10 +103,12 @@ func IsAuthzClaim(claimType string) bool {
 }
 
 // FindingRequiresQuote reports whether a finding must carry a verbatim quote
-// from its bound evidence. High/critical authorization claims require one; a
-// caller-supplied quote is always checked when present.
+// from its bound evidence. All high/critical findings with an explicit claim
+// type require one; a caller-supplied quote is always checked when present.
+// Deterministic-oracle verification is a stronger proof and is exempted in
+// findingTruth; legacy findings without a claim type keep the old behavior.
 func FindingRequiresQuote(f Finding) bool {
-	return IsAuthzClaim(f.ClaimType) && (f.Severity == SeverityHigh || f.Severity == SeverityCritical)
+	return strings.TrimSpace(f.ClaimType) != "" && (f.Severity == SeverityHigh || f.Severity == SeverityCritical)
 }
 
 // FindingRequiresControlEvidence reports whether a high/critical authorization
