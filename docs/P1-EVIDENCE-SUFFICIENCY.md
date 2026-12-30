@@ -194,6 +194,6 @@ runs; summing every run would double count.
 
 ## Deployment
 
-The self-hosted evaluation server was moved to the P1 dev build `3.10.0-p1`
-(`sha256 c818579a898ccd5b09310413a678b80ccee5f5f624df31bf7fe134d5f7d8ca2c`);
+The self-hosted evaluation server was moved to the P1 dev build `3.10.0-p2`
+(`sha256 82904af6efad68350d40572304a127233afc108a4c1448634f2bd0b5890ccd8b`);
 the official release remains `v3.10.0`.

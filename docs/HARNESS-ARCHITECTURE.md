@@ -161,6 +161,10 @@ pwnterm proof replay capsule.json --identities-file ids.json --clean-room
 # Recovery and budget inspection
 pwnterm runs --status interrupted
 pwnterm task create --goal "..." --scope ... --max-tokens 500000 --max-llm-turns 120
+
+# Read-only exploration lineage (API: /api/v1/exploration?task_id=...)
+pwnterm task exploration tsk_xxx
+pwnterm task exploration tsk_xxx --json
 ```
 
 ## Evidence and research artifacts
