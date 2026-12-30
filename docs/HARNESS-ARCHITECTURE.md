@@ -95,7 +95,7 @@ is exhausted; both are valid outcomes.
 
 See [P0-HARNESS-HARDENING.md](P0-HARNESS-HARDENING.md).
 
-### P1 — evidence sufficiency and assurance (A–E done; scheduler role pending)
+### P1 — evidence sufficiency and assurance (A–E done; opt-in verifier pass added)
 
 - Finding fields: `claim_type`, verbatim `quote`, `control_request`,
   `control_evidence_ids`.
@@ -110,12 +110,14 @@ See [P0-HARNESS-HARDENING.md](P0-HARNESS-HARDENING.md).
   `proof replay --record` and `finding retest` are the retester primitives.
 - Operator-only `finding override-contradiction` and `finding adjudicate`
   commands provide audited assurance decisions.
+- `PWNTERM_SCHEDULER_VERIFIER=1` enables one independent read-only verifier
+  pass per task loop; it cannot promote findings by itself.
 - `finding audit` reports proof levels, quote/control coverage, ESR/UBQ and
   cost-to-verified metrics.
 
 See [P1-EVIDENCE-SUFFICIENCY.md](P1-EVIDENCE-SUFFICIENCY.md).
 
-### P2 — memory and exploration (next)
+### P2 — memory and exploration (in progress)
 
 - Engagement-scoped canonical asset graph with task anchors.
 - Explicit typed exploration projection (`goal/intent/fact/finding/hint` +
