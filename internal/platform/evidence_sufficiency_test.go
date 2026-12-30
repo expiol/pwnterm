@@ -166,4 +166,27 @@ func TestFindingSufficiencyQuoteControlAndContradiction(t *testing.T) {
 	if summary.ESR != 40.0 || summary.UBQ != 20.0 {
 		t.Fatalf("ESR/UBQ = %.1f/%.1f, want 40.0/20.0", summary.ESR, summary.UBQ)
 	}
+	topRun, err := store.CreateRun(ctx, Run{
+		TaskID: task.ID, Kind: RunKindMain,
+		UsageJSON: `{"total_cost_usd":0.10,"total_cost_cny":0.70,"usage":{"input_tokens":100,"output_tokens":20,"prompt_tokens":100}}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateRun(ctx, Run{
+		TaskID: task.ID, Kind: RunKindWorker, ParentRunID: topRun.ID,
+		UsageJSON: `{"total_cost_usd":9.0,"total_cost_cny":63.0,"usage":{"input_tokens":9000,"output_tokens":900,"prompt_tokens":9000}}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	summary, err = store.EvidenceSufficiencySummary(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.TotalTokens != 120 || summary.TotalCostUSD != 0.10 || summary.TotalCostCNY != 0.70 {
+		t.Fatalf("cost summary = %+v", summary)
+	}
+	if summary.CostToVerifiedUSD != 0.05 || summary.CostToVerifiedCNY != 0.35 || summary.TokensToVerified != 60 {
+		t.Fatalf("cost-to-verified = %+v", summary)
+	}
 }

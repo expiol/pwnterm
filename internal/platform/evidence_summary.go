@@ -2,6 +2,7 @@ package platform
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -30,10 +31,18 @@ type EvidenceSufficiencySummary struct {
 	// ESR is supportedFindings / adjudicated findings (percent). UBQ is
 	// unsupported-with-quote / adjudicated findings (percent). Both are 0 when
 	// no findings have been adjudicated.
-	ESR         float64           `json:"esrPercent"`
-	UBQ         float64           `json:"ubqPercent"`
-	ProofLevels map[string]int    `json:"proofLevels"`
-	Rows        []FindingAuditRow `json:"rows,omitempty"`
+	ESR float64 `json:"esrPercent"`
+	UBQ float64 `json:"ubqPercent"`
+	// Cost-to-verified metrics use top-level runs only (a parent run's usage
+	// already rolls up its child runs, so summing every run would double count).
+	TotalTokens       int64             `json:"totalTokens"`
+	TotalCostUSD      float64           `json:"totalCostUsd"`
+	TotalCostCNY      float64           `json:"totalCostCny"`
+	CostToVerifiedUSD float64           `json:"costToVerifiedUsd"`
+	CostToVerifiedCNY float64           `json:"costToVerifiedCny"`
+	TokensToVerified  int64             `json:"tokensToVerified"`
+	ProofLevels       map[string]int    `json:"proofLevels"`
+	Rows              []FindingAuditRow `json:"rows,omitempty"`
 }
 
 // FindingAuditRow is the per-finding projection used by `pwnterm finding audit`.
@@ -141,6 +150,49 @@ func (s *Store) EvidenceSufficiencySummary(ctx context.Context, taskID string) (
 	if out.Adjudicated > 0 {
 		out.ESR = math.Round(float64(out.SupportedFindings)*1000/float64(out.Adjudicated)) / 10
 		out.UBQ = math.Round(float64(out.UnsupportedWithQuote)*1000/float64(out.Adjudicated)) / 10
+	}
+	rows, err := s.ReadDB().QueryContext(ctx, `SELECT usage_json FROM runs WHERE task_id = ? AND (parent_run_id IS NULL OR parent_run_id = '')`, taskID)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return out, err
+		}
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		var usage struct {
+			TotalCostUSD float64 `json:"total_cost_usd"`
+			TotalCostCNY float64 `json:"total_cost_cny"`
+			Usage        struct {
+				InputTokens              int `json:"input_tokens"`
+				OutputTokens             int `json:"output_tokens"`
+				CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+				CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+				PromptTokens             int `json:"prompt_tokens"`
+			} `json:"usage"`
+		}
+		if json.Unmarshal([]byte(raw), &usage) != nil {
+			continue
+		}
+		promptTokens := usage.Usage.PromptTokens
+		if promptTokens <= 0 {
+			promptTokens = usage.Usage.InputTokens + usage.Usage.CacheCreationInputTokens + usage.Usage.CacheReadInputTokens
+		}
+		out.TotalTokens += int64(promptTokens + usage.Usage.OutputTokens)
+		out.TotalCostUSD += usage.TotalCostUSD
+		out.TotalCostCNY += usage.TotalCostCNY
+	}
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	if out.Verified > 0 {
+		out.CostToVerifiedUSD = out.TotalCostUSD / float64(out.Verified)
+		out.CostToVerifiedCNY = out.TotalCostCNY / float64(out.Verified)
+		out.TokensToVerified = out.TotalTokens / int64(out.Verified)
 	}
 	return out, nil
 }

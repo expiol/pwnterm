@@ -278,6 +278,9 @@ var findingAuditCmd = &cobra.Command{
 		fmt.Printf("authz findings=%d verified=%d verifiedWithControl=%d\n", summary.AuthzFindings, summary.AuthzVerified, summary.AuthzVerifiedWithControl)
 		fmt.Printf("adjudicated=%d supported=%d unsupportedWithQuote=%d ESR=%.1f%% UBQ=%.1f%%\n",
 			summary.Adjudicated, summary.SupportedFindings, summary.UnsupportedWithQuote, summary.ESR, summary.UBQ)
+		fmt.Printf("tokens=%d costUsd=%.6f costCny=%.6f costToVerifiedUsd=%.6f costToVerifiedCny=%.6f tokensToVerified=%d\n",
+			summary.TotalTokens, summary.TotalCostUSD, summary.TotalCostCNY,
+			summary.CostToVerifiedUSD, summary.CostToVerifiedCNY, summary.TokensToVerified)
 		if len(summary.Rows) == 0 {
 			return nil
 		}

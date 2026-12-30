@@ -134,6 +134,14 @@ never exposed as an agent tool.
 Both are operator-adjudicated descriptive metrics; they are not automatic
 truth and remain 0 until findings are adjudicated.
 
+The audit also reports cost-to-verified metrics from top-level runs:
+
+- `totalTokens` / `totalCostUsd` / `totalCostCny`
+- `costToVerifiedUsd` / `costToVerifiedCny` / `tokensToVerified`
+
+Top-level runs are used because a parent run's usage already rolls up its child
+runs; summing every run would double count.
+
 ## Example
 
 ```json
@@ -165,7 +173,7 @@ truth and remain 0 until findings are adjudicated.
 - Dedicated verifier/retester agent role in the scheduler (the operator-driven
   clean-room replay, retester primitive and `finding retest` wrapper are now
   available).
-- Cost-to-verified evaluation metrics and broader benchmark adjudication.
+- Broader benchmark adjudication and external benchmark integration.
 
 ## Deployment
 
