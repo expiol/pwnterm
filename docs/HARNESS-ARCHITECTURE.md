@@ -127,6 +127,9 @@ See [P1-EVIDENCE-SUFFICIENCY.md](P1-EVIDENCE-SUFFICIENCY.md).
 - Task lifecycle prompt and task-pulse UX now surface completion discipline,
   coverage and next actions; ARTEX management learnings are recorded in
   [ARTEX-MANAGEMENT-LEARNINGS.md](ARTEX-MANAGEMENT-LEARNINGS.md).
+- Trace-driven v3.11.0 fixes close the oracle→criteria→GoalGate loop and enforce
+  the gate for zero-criteria tasks; see
+  [TRACE-DRIVEN-V3.11.md](TRACE-DRIVEN-V3.11.md).
 - Planner todolist/plan artifact and loop/stagnation pivot detection.
 - Candidate lessons with trust labels; display-only by default.
 - Coverage frontier over surface × risk × actor with waivers.

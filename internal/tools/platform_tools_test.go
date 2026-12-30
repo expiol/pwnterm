@@ -143,6 +143,20 @@ func TestGoalMetToolFinishesTask(t *testing.T) {
 	if _, err := service.Store().SetTaskStatus(ctx, task.ID, platform.TaskRunning); err != nil {
 		t.Fatal(err)
 	}
+	// Zero-criteria completion is only allowed with trusted-verified evidence.
+	// Seed one operator-verified evidence item before calling goal_met.
+	evidence, err := service.Store().AddEvidence(ctx, platform.Evidence{
+		TaskID: task.ID, Kind: platform.EvidenceHTTP, Title: "verified probe response",
+		Content: `{"status":200,"proof":"all external surfaces verified"}`,
+	})
+	if err != nil {
+		t.Fatalf("AddEvidence: %v", err)
+	}
+	if _, err := service.Store().RecordEvidenceVerification(ctx, platform.EvidenceVerification{
+		TaskID: task.ID, EvidenceID: evidence.ID, VerifiedBy: "operator", Method: "manual", Result: "verified",
+	}); err != nil {
+		t.Fatalf("operator verify evidence: %v", err)
+	}
 
 	var goalTool types.Tool
 	for _, candidate := range NewPlatformTools(service, "session-g") {

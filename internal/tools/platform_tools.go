@@ -583,19 +583,34 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 			break
 		}
 	}
-	if !truth.Verified && !hasRealEvidence && target != "" {
-		// Surface existing same-task traffic without linking it automatically.
-		// The model can bind a real exchange explicitly with record_evidence,
-		// which is the same trust path used after a separate traffic_search.
-		hintHost := target
-		if u, uerr := url.Parse(target); uerr == nil && u.Host != "" {
-			hintHost = u.Host
+	if !truth.Verified {
+		// Keep the verification authority unchanged: these hints only tell the
+		// model which real evidence or oracle call can advance the candidate.
+		// Nothing here binds evidence or promotes the finding.
+		if len(truth.VerifiedEvidenceIDs) == 0 {
+			if missing := missingAuthzSufficiency(finding, truth); len(missing) > 0 {
+				output += " Missing for verification: " + strings.Join(missing, "; ") + "."
+			}
 		}
-		if rows, terr := graph.ListTraffic(ctx, platform.TrafficFilter{TaskID: taskID, Host: hintHost, Limit: 50}); terr == nil && len(rows) > 0 {
-			rows = rankTrafficHints(rows, finding.URL, 5)
-			output += "\nRecorded traffic that may support this finding (bind explicitly with record_evidence traffic_id=trf_...):"
-			for _, tr := range rows {
-				output += fmt.Sprintf("\n- %s %s %s -> %d", tr.ID, tr.Method, tr.URL, tr.StatusCode)
+		if hasRealEvidence {
+			output += candidateOracleNextStep(finding)
+		} else {
+			output += " Next step: bind a real exchange first with record_evidence traffic_id=trf_... (or capture one with raw_http_request), then verify with run_oracle or operator verification; inline request/response/reproduction narrative is not evidence and never promotes a candidate."
+			if target != "" {
+				// Surface existing same-task traffic without linking it automatically.
+				// The model can bind a real exchange explicitly with record_evidence,
+				// which is the same trust path used after a separate traffic_search.
+				hintHost := target
+				if u, uerr := url.Parse(target); uerr == nil && u.Host != "" {
+					hintHost = u.Host
+				}
+				if rows, terr := graph.ListTraffic(ctx, platform.TrafficFilter{TaskID: taskID, Host: hintHost, Limit: 50}); terr == nil && len(rows) > 0 {
+					rows = rankTrafficHints(rows, finding.URL, 5)
+					output += "\nRecorded traffic that may support this finding (bind explicitly with record_evidence traffic_id=trf_...):"
+					for _, tr := range rows {
+						output += fmt.Sprintf("\n- %s %s %s -> %d", tr.ID, tr.Method, tr.URL, tr.StatusCode)
+					}
+				}
 			}
 		}
 	}
@@ -606,6 +621,50 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		}
 	}
 	return &types.ToolResult{Output: output, ToolUseID: toolCtx.ToolUseId}, nil
+}
+
+// candidateOracleNextStep tells the model how to advance a candidate that
+// already has real evidence bound. It names the finding id and recorded URL so
+// the oracle call targets the same endpoint; it never mutates the finding.
+func candidateOracleNextStep(finding platform.Finding) string {
+	step := fmt.Sprintf(" Next step: verify this candidate with a deterministic oracle on the same finding endpoint via run_oracle (finding_id=%s", finding.ID)
+	if findingURL := strings.TrimSpace(finding.URL); findingURL != "" {
+		step += fmt.Sprintf(", url=%s", findingURL)
+	} else {
+		step += "; record the finding url first because run_oracle requires a url matching finding.URL"
+	}
+	step += "). Candidate findings never enter confirmed from evidence alone; only deterministic_rule/operator verification via evidence_verifications promotes them."
+	return step
+}
+
+// missingAuthzSufficiency reuses the verification truth and the finding's own
+// sufficiency fields to list what is still missing for a high/critical
+// authz/authn claim. It is only consulted while no supporting evidence is
+// trusted-verified, where truth.Reason cannot yet report these gaps.
+func missingAuthzSufficiency(finding platform.Finding, truth platform.FindingVerification) []string {
+	if !platform.IsAuthzClaim(finding.ClaimType) {
+		return nil
+	}
+	if finding.Severity != platform.SeverityHigh && finding.Severity != platform.SeverityCritical {
+		return nil
+	}
+	oracleVerified := false
+	for _, by := range truth.VerifiedBy {
+		if by == platform.VerifierDeterministicRule {
+			oracleVerified = true
+			break
+		}
+	}
+	var missing []string
+	if platform.FindingRequiresQuote(finding) && strings.TrimSpace(finding.Quote) == "" && !oracleVerified {
+		missing = append(missing, "a verbatim quote from bound evidence (quote=...)")
+	}
+	if platform.FindingRequiresControlEvidence(finding) && !truth.ControlVerified {
+		missing = append(missing, "bound control evidence (control_evidence_ids=trf_... or evd_...)")
+	} else if !truth.ControlVerified && strings.TrimSpace(finding.ControlRequest) == "" {
+		missing = append(missing, "a control_request description or bound control evidence")
+	}
+	return missing
 }
 
 // rankTrafficHints puts exchanges most likely to prove the finding first:
@@ -884,7 +943,10 @@ func (t *goalMetTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 		return nil, err
 	}
 	verdict, gerr := t.set.service.Store().EvaluateGoalGate(ctx, taskID)
-	if gerr == nil && verdict.TotalRequired > 0 && !verdict.Allowed {
+	// The gate is authoritative even with zero acceptance criteria: closing a
+	// task without criteria still requires trusted-verified evidence. Never
+	// treat "no criteria" as an automatic pass.
+	if gerr == nil && !verdict.Allowed {
 		var reasons []string
 		if len(verdict.Blockers) > 0 {
 			reasons = append(reasons, "blockers: "+strings.Join(verdict.Blockers, "; "))
@@ -896,8 +958,17 @@ func (t *goalMetTool) Call(ctx context.Context, args json.RawMessage, toolCtx *t
 			}
 			reasons = append(reasons, "unmet criteria: "+strings.Join(unmet, "; "))
 		}
-		reasons = append(reasons, "Action: link supporting evidence via record_evidence, then manage_criteria(action=\"upsert_criterion\", status=\"verified\", evidence_ids=[...]); or report partial/blocked status to the operator instead of calling goal_met")
-		return nil, fmt.Errorf("goal_met blocked by unverified criteria (%d/%d required verified; recommended=%s): %s",
+		if verdict.TotalRequired == 0 {
+			reasons = append(reasons, "Action: record real supporting evidence via record_evidence and have it trusted-verified (deterministic_rule oracle or operator), or define acceptance criteria via manage_criteria(action=\"set_objective\", criteria=[...]); or report partial/blocked status to the operator instead of calling goal_met")
+		} else {
+			reasons = append(reasons, "Action: link supporting evidence via record_evidence, then manage_criteria(action=\"upsert_criterion\", status=\"verified\", evidence_ids=[...]); or report partial/blocked status to the operator instead of calling goal_met")
+		}
+		label := "goal_met blocked by unverified criteria"
+		if verdict.TotalRequired == 0 {
+			label = "goal_met blocked by goal gate: no acceptance criteria or trusted-verified supporting evidence"
+		}
+		return nil, fmt.Errorf("%s (%d/%d required verified; recommended=%s): %s",
+			label,
 			verdict.VerifiedRequired, verdict.TotalRequired, verdict.RecommendedStatus, strings.Join(reasons, "; "))
 	}
 	if _, err := t.set.service.Store().SetTaskStatus(ctx, taskID, platform.TaskDone); err != nil {

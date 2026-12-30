@@ -539,6 +539,41 @@ func openStore(t *testing.T, home string) *platform.Store {
 	return store
 }
 
+// seedTrustedEvidence pre-seeds operator-verified evidence for a zero-criteria
+// task so a later goal_met passes the goal gate. It closes the store before the
+// CLI subprocess opens the same database.
+func seedTrustedEvidence(t *testing.T, home, taskID, title string) string {
+	t.Helper()
+	ctx := context.Background()
+	store, err := platform.Open(filepath.Join(home, "platform.db"))
+	if err != nil {
+		t.Fatalf("open platform store for trusted evidence: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	evidence, err := store.AddEvidence(ctx, platform.Evidence{
+		TaskID:     taskID,
+		Kind:       platform.EvidenceHTTP,
+		Title:      title,
+		Content:    "HTTP/1.1 200 OK\noperator-verified baseline proof for zero-criteria completion",
+		SourceTool: "operator_review",
+		Trust:      platform.TrustTarget,
+	})
+	if err != nil {
+		t.Fatalf("seed AddEvidence: %v", err)
+	}
+	if _, err := platform.NewService(store).RecordTrustedEvidenceVerification(ctx, platform.EvidenceVerification{
+		TaskID:     taskID,
+		EvidenceID: evidence.ID,
+		VerifiedBy: platform.VerifierOperator,
+		Method:     "operator_cli",
+		Result:     "verified",
+		Details:    "operator pre-seeded trusted evidence for zero-criteria goal",
+	}); err != nil {
+		t.Fatalf("seed RecordTrustedEvidenceVerification: %v", err)
+	}
+	return evidence.ID
+}
+
 func TestCLIEndToEndFullEngagementWorkspaceReport(t *testing.T) {
 	home := t.TempDir()
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -549,6 +584,7 @@ func TestCLIEndToEndFullEngagementWorkspaceReport(t *testing.T) {
 	defer target.Close()
 
 	taskID := newTask(t, home, "Assess local target end to end", "127.0.0.1")
+	seedTrustedEvidence(t, home, taskID, "Operator-verified baseline engagement proof")
 	findingRe := regexp.MustCompile(`fnd_[a-zA-Z0-9_]+`)
 
 	step := 0
@@ -900,6 +936,7 @@ func validateToolCallPairs(body map[string]any) error {
 func TestCLIEndToEndLongTaskCompactionAndMaxTurns(t *testing.T) {
 	home := t.TempDir()
 	taskID := newTask(t, home, "Long-running autonomous assessment", "example.com")
+	seedTrustedEvidence(t, home, taskID, "Operator-verified baseline long-task proof")
 
 	const totalTurns = 40
 	turn := 0

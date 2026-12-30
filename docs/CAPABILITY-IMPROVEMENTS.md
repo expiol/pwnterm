@@ -18,6 +18,8 @@ The first P2 read-only exploration projection slice is documented in
 The ARTEX management, prompt and UX learnings (and what was deliberately not
 copied) are documented in
 [ARTEX-MANAGEMENT-LEARNINGS.md](ARTEX-MANAGEMENT-LEARNINGS.md).
+The trace-driven verification and GoalGate fixes in v3.11.0 are documented in
+[TRACE-DRIVEN-V3.11.md](TRACE-DRIVEN-V3.11.md).
 
 The goal was not to add defensive prompt text. Each change came from an observed
 model/tool interaction: a wrong field name, a missed search, a browser promise that was

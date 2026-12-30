@@ -108,16 +108,28 @@ type runOracleFinding struct {
 	SupportingEvidenceIDs []string `json:"supportingEvidenceIds,omitempty"`
 }
 
+// oracleCriterionUpdate records one criterion that run_oracle auto-promoted
+// after a positive oracle verified the finding the criterion is attached to.
+type oracleCriterionUpdate struct {
+	CriterionID    string `json:"criterionId"`
+	Statement      string `json:"statement"`
+	PreviousStatus string `json:"previousStatus"`
+	Status         string `json:"status"`
+	Reason         string `json:"reason,omitempty"`
+	EvidenceID     string `json:"evidenceId,omitempty"`
+}
+
 // runOracleOutput is the tool output: the complete deterministic receipt at the
 // top level plus persistence/finding state and next steps. It is emitted as
 // pretty JSON so the receipt can be inspected or copied verbatim.
 type runOracleOutput struct {
 	verify.Receipt
-	EvidenceID         string            `json:"evidenceId"`
-	VerificationID     string            `json:"verificationId,omitempty"`
-	VerificationResult string            `json:"verificationResult,omitempty"`
-	Finding            *runOracleFinding `json:"finding,omitempty"`
-	NextSteps          []string          `json:"nextSteps"`
+	EvidenceID         string                  `json:"evidenceId"`
+	VerificationID     string                  `json:"verificationId,omitempty"`
+	VerificationResult string                  `json:"verificationResult,omitempty"`
+	Finding            *runOracleFinding       `json:"finding,omitempty"`
+	Criteria           []oracleCriterionUpdate `json:"criteria,omitempty"`
+	NextSteps          []string                `json:"nextSteps"`
 }
 
 // errOracleScopeBlocked marks a pre-send / redirect scope refusal: the oracle
@@ -424,9 +436,11 @@ func (t *runOracleTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 		VerificationID:     outcome.Verification.ID,
 		VerificationResult: verificationResult,
 	}
+	var freshFinding *platform.Finding
 	if finding != nil {
 		fresh, ferr := store.GetFinding(ctx, finding.ID)
 		if ferr == nil {
+			freshFinding = &fresh
 			truth, terr := store.EvaluateFindingVerification(ctx, fresh)
 			if terr == nil {
 				out.Finding = &runOracleFinding{
@@ -442,7 +456,23 @@ func (t *runOracleTool) Call(ctx context.Context, args json.RawMessage, toolCtx 
 			}
 		}
 	}
-	out.NextSteps = oracleNextSteps(in, receipt, savedEv.ID, outcome.Verification.ID, out.Finding)
+	// A positive vulnerability oracle links its new evidence to the finding and
+	// records a trusted verification. Criteria that were attached to the
+	// finding's earlier supporting evidence must follow that verification, or
+	// GoalGate stays blocked even though the finding is now verified. Only
+	// criteria already tied to the finding's supporting evidence are promoted;
+	// unrelated criteria and falsified criteria are never touched.
+	var criterionWarnings []string
+	if in.Oracle != verify.OracleAuthBoundary && out.Finding != nil && out.Finding.Verified {
+		supportingIDs := append([]string(nil), out.Finding.SupportingEvidenceIDs...)
+		if freshFinding != nil {
+			supportingIDs = append(supportingIDs, freshFinding.EvidenceIDs...)
+		}
+		updates, warnings := syncOracleCriteriaForFinding(ctx, store, task.ID, supportingIDs, savedEv.ID)
+		out.Criteria = updates
+		criterionWarnings = warnings
+	}
+	out.NextSteps = oracleNextSteps(in, receipt, savedEv.ID, outcome.Verification.ID, out.Finding, out.Criteria, criterionWarnings)
 
 	_, _ = t.set.service.RecordActivity(ctx, platform.Activity{
 		TaskID: task.ID,
@@ -507,7 +537,65 @@ func countPassing(as []verify.Assertion) int {
 	return n
 }
 
-func oracleNextSteps(in verify.Input, receipt verify.Receipt, evidenceID, verificationID string, finding *runOracleFinding) []string {
+// syncOracleCriteriaForFinding promotes non-terminal criteria that are already
+// bound to evidence supporting the verified finding. The new oracle evidence is
+// added to each matching criterion and saved through UpsertCriterion so the
+// evidence_link is created and the trusted-evidence invariant is enforced by
+// the store. It returns the promoted criteria plus per-criterion warnings; a
+// warning never discards the already-recorded oracle verification.
+func syncOracleCriteriaForFinding(ctx context.Context, store *platform.Store, taskID string, supportingIDs []string, oracleEvidenceID string) ([]oracleCriterionUpdate, []string) {
+	support := make(map[string]struct{}, len(supportingIDs))
+	for _, id := range supportingIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			support[id] = struct{}{}
+		}
+	}
+	if len(support) == 0 {
+		return nil, nil
+	}
+	criteria, err := store.ListCriteria(ctx, taskID)
+	if err != nil {
+		return nil, []string{fmt.Sprintf("Warning: oracle evidence %s was recorded, but criteria for task %s could not be loaded for auto-promotion: %v", oracleEvidenceID, taskID, err)}
+	}
+	updates := make([]oracleCriterionUpdate, 0)
+	warnings := make([]string, 0)
+	for _, c := range criteria {
+		status := strings.ToLower(strings.TrimSpace(c.Status))
+		if status == platform.CriterionVerified || status == platform.CriterionFalsified {
+			continue
+		}
+		linked := false
+		for _, evID := range c.EvidenceIDs {
+			if _, ok := support[strings.TrimSpace(evID)]; ok {
+				linked = true
+				break
+			}
+		}
+		if !linked {
+			continue
+		}
+		updated := c
+		updated.Status = platform.CriterionVerified
+		updated.Blocker = ""
+		updated.EvidenceIDs = uniqueStrings(c.EvidenceIDs, oracleEvidenceID)
+		saved, uerr := store.UpsertCriterion(ctx, updated, "oracle_auto_criteria")
+		if uerr != nil {
+			warnings = append(warnings, fmt.Sprintf("Warning: oracle evidence %s was recorded, but criterion %s could not be promoted to verified: %v", oracleEvidenceID, c.ID, uerr))
+			continue
+		}
+		updates = append(updates, oracleCriterionUpdate{
+			CriterionID:    saved.ID,
+			Statement:      saved.Statement,
+			PreviousStatus: c.Status,
+			Status:         saved.Status,
+			Reason:         "oracle evidence verified the finding supported by this criterion's evidence",
+			EvidenceID:     oracleEvidenceID,
+		})
+	}
+	return updates, warnings
+}
+
+func oracleNextSteps(in verify.Input, receipt verify.Receipt, evidenceID, verificationID string, finding *runOracleFinding, criteria []oracleCriterionUpdate, criterionWarnings []string) []string {
 	steps := make([]string, 0, 3)
 	switch receipt.Verdict {
 	case verify.VerdictVulnerable:
@@ -530,6 +618,16 @@ func oracleNextSteps(in verify.Input, receipt verify.Receipt, evidenceID, verifi
 	if finding != nil && in.Oracle != verify.OracleAuthBoundary {
 		steps = append(steps, fmt.Sprintf("Finding %s status=%s verification=%s verified=%t.", finding.FindingID, finding.Status, finding.Level, finding.Verified))
 	}
+	if len(criteria) > 0 {
+		parts := make([]string, 0, len(criteria))
+		for _, c := range criteria {
+			parts = append(parts, fmt.Sprintf("%s (%s -> %s)", c.CriterionID, c.PreviousStatus, c.Status))
+		}
+		steps = append(steps,
+			fmt.Sprintf("Promoted %d criteria to verified from the new oracle evidence %s: %s.", len(criteria), evidenceID, strings.Join(parts, ", ")),
+			"Once all required criteria are verified, call goal_met; otherwise continue processing the remaining criteria.")
+	}
+	steps = append(steps, criterionWarnings...)
 	return steps
 }
 

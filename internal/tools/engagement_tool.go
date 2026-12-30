@@ -431,6 +431,27 @@ func fallbackConfigureEngagement(ctx context.Context, set *platformToolset, req 
 				Body:       req.Comment,
 			})
 		}
-		return fmt.Sprintf("Engagement %s (%s) [%s] updated · scope: %s", updated.IssueKey, updated.ID, updated.BoardStatus, strings.Join(updated.Scope, ", ")), nil
+		out := fmt.Sprintf("Engagement %s (%s) [%s] updated · scope: %s", updated.IssueKey, updated.ID, updated.BoardStatus, strings.Join(updated.Scope, ", "))
+		out += fallbackMilestoneBoardWarning(req.Milestone, req.BoardStatus, updated.BoardStatus)
+		return out, nil
 	}
+}
+
+// fallbackMilestoneBoardWarning mirrors the CLI comment warning for the
+// headless fallback: posting an in_review/completed milestone comment does not
+// itself move the board or generate a deliverable report artifact.
+func fallbackMilestoneBoardWarning(milestone, boardStatus, current string) string {
+	if strings.TrimSpace(boardStatus) != "" {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(milestone)) {
+	case "in_review", "completed":
+	default:
+		return ""
+	}
+	state := "the board status was not changed"
+	if strings.TrimSpace(current) != "" {
+		state = "the board status was not changed (still " + strings.TrimSpace(current) + ")"
+	}
+	return fmt.Sprintf(" Warning: %s and no report artifact was generated; a milestone comment does not close the engagement. Run configure_engagement action=report to generate the deliverable and move the board to in_review, or pass board_status explicitly (e.g. board_status=in_review for review, board_status=done when completed).", state)
 }

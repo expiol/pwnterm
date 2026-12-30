@@ -23,6 +23,34 @@ type fakeCaller struct {
 	fn func(req api.MessageRequest) (*api.MessageResponse, error)
 }
 
+// seedTrustedEvidenceForTask pre-seeds operator-verified evidence so a
+// zero-criteria task's planner goal_met satisfies the goal gate.
+func seedTrustedEvidenceForTask(t *testing.T, ctx context.Context, svc *platform.Service, taskID, title string) string {
+	t.Helper()
+	evidence, err := svc.Store().AddEvidence(ctx, platform.Evidence{
+		TaskID:     taskID,
+		Kind:       platform.EvidenceHTTP,
+		Title:      title,
+		Content:    "HTTP/1.1 200 OK\noperator-verified baseline proof for zero-criteria completion",
+		SourceTool: "operator_review",
+		Trust:      platform.TrustTarget,
+	})
+	if err != nil {
+		t.Fatalf("seed AddEvidence: %v", err)
+	}
+	if _, err := svc.RecordTrustedEvidenceVerification(ctx, platform.EvidenceVerification{
+		TaskID:     taskID,
+		EvidenceID: evidence.ID,
+		VerifiedBy: platform.VerifierOperator,
+		Method:     "operator_cli",
+		Result:     "verified",
+		Details:    "operator pre-seeded trusted evidence for zero-criteria goal",
+	}); err != nil {
+		t.Fatalf("seed RecordTrustedEvidenceVerification: %v", err)
+	}
+	return evidence.ID
+}
+
 func (f *fakeCaller) CreateMessage(_ context.Context, req api.MessageRequest) (*api.MessageResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -64,6 +92,7 @@ func TestSchedulerNonBlockingApprovalAndResume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
+	seedTrustedEvidenceForTask(t, ctx, svc, task.ID, "Operator-verified baseline API proof")
 
 	// Pre-seed two branches:
 	// 1. L3 high-risk branch that calls http_request -> must freeze into WAITING_APPROVAL without blocking L1!

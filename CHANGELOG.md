@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
-## [Unreleased]
+## [3.11.0] - 2026-12-30
 
 ### Added
 
@@ -26,6 +26,15 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 - Finding detail can open the exploration lens focused on one finding, with "hide excluded" and "current finding lineage" filters.
 - `propose_hypothesis` now rejects exact duplicates of active hypotheses with an actionable existing-ID message; the task detail API exposes derived hypothesis readiness/blockers/dependsOn and a read-only `goalGate`.
 - The task drawer now shows acceptance criteria, goal-gate blockers, ready/blocked hypotheses and top untested assets.
+
+### Fixed
+
+- `run_oracle` URL binding now decodes percent-encoded RFC 3986 unreserved characters before path normalization, so a WAF-bypass finding on `/%66lag` can be verified against its literal `/flag` control without relaxing `%2F`/reserved-path semantics.
+- Candidate `report_finding` output now names the next verification step: bind real traffic evidence first, then run a deterministic oracle or operator verification; it also lists missing quote/control evidence for high/critical authz/authn claims.
+- A positive deterministic oracle now links its new evidence to criteria already bound to the finding's supporting evidence and promotes partial/unmet criteria to verified, so GoalGate can open instead of staying blocked after the finding is verified.
+- `goal_met` and run finalization now honor `EvaluateGoalGate` even when a task has zero criteria: without trusted-verified evidence the run is `partial` and `goal_met` is refused; with trusted-verified evidence it still completes as `verified`.
+- `manage_criteria action=set_objective` preflights all criteria before writing, preventing a rejected criterion from leaving a partial objective/criteria update behind.
+- A `completed`/`in_review` milestone comment now warns when it did not generate a report or move the board, and points to `configure_engagement action=report` or an explicit `board_status`.
 
 ## [3.10.0] - 2026-12-30
 

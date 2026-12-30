@@ -357,7 +357,8 @@ func TestChallengerToolsetIsolationAndCounterResetRules(t *testing.T) {
 func TestSchedulerAutomaticallyRunsChallengerAfterSixFruitlessBranchesAndDispatchesCounterHypothesis(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	store, _, task, sched := newFGSTestScheduler(t)
+	store, svc, task, sched := newFGSTestScheduler(t)
+	seedTrustedEvidenceForTask(t, ctx, svc, task.ID, "Operator-verified baseline FGS proof")
 
 	// Seed 6 initial hypotheses that will all finish falsified (over-generalizing a 403 on /admin).
 	for i := 1; i <= 6; i++ {

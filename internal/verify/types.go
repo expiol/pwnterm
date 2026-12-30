@@ -356,10 +356,79 @@ func isPrivilegedRoleName(role string) bool {
 	return false
 }
 
+// isUnreservedPathByte reports whether b is an RFC 3986 unreserved character
+// (ALPHA / DIGIT / "-" / "." / "_" / "~").
+func isUnreservedPathByte(b byte) bool {
+	if b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' {
+		return true
+	}
+	return b == '-' || b == '.' || b == '_' || b == '~'
+}
+
+// hexByte decodes one hex digit.
+func hexByte(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
+}
+
+// normalizeMatchPath canonicalizes the escaped path of an http(s) URL for
+// finding binding. Percent-encoded RFC 3986 unreserved characters are decoded
+// (single pass, case-insensitive hex), so a WAF-bypass finding such as
+// "/%66lag" and its literal control "/flag" bind to the same endpoint.
+// Percent-encoded reserved characters are preserved verbatim: "%2F" stays an
+// encoded slash and is never treated as a path separator, so "/a%2Fb" does not
+// match "/a/b". Decoding happens before path.Clean, so encoded dot segments
+// normalize exactly like literal ones ("/a/%2e%2e/b" -> "/b", matching
+// "/a/../b"); they never collapse into "/a/b". Trailing slashes are removed
+// except for the root path. The result is case-sensitive.
+func normalizeMatchPath(escapedPath string) string {
+	if escapedPath == "" {
+		return "/"
+	}
+	var decoded strings.Builder
+	decoded.Grow(len(escapedPath))
+	for i := 0; i < len(escapedPath); i++ {
+		if escapedPath[i] != '%' || i+2 >= len(escapedPath) {
+			decoded.WriteByte(escapedPath[i])
+			continue
+		}
+		hi, okHi := hexByte(escapedPath[i+1])
+		lo, okLo := hexByte(escapedPath[i+2])
+		if !okHi || !okLo {
+			decoded.WriteByte(escapedPath[i])
+			continue
+		}
+		b := hi<<4 | lo
+		if isUnreservedPathByte(b) {
+			decoded.WriteByte(b)
+		} else {
+			// Keep reserved and non-ASCII escapes exactly as written.
+			decoded.WriteString(escapedPath[i : i+3])
+		}
+		i += 2
+	}
+	normPath := path.Clean(decoded.String())
+	if normPath == "." {
+		normPath = "/"
+	}
+	if normPath != "/" {
+		normPath = strings.TrimRight(normPath, "/")
+	}
+	return normPath
+}
+
 // normalizeTargetForMatch canonicalizes an absolute http(s) URL for finding
 // binding: lowercase scheme/host, default port stripped, normalized path
-// (cleaned, trailing slash removed, root kept). Query and fragment are ignored
-// so query variations of the same endpoint are allowed.
+// (percent-encoded unreserved characters decoded, cleaned, trailing slash
+// removed, root kept). Query and fragment are ignored so query variations of
+// the same endpoint are allowed.
 func normalizeTargetForMatch(raw string) (scheme, hostport, normPath string, err error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
@@ -384,17 +453,7 @@ func normalizeTargetForMatch(raw string) (scheme, hostport, normPath string, err
 	if port != "" {
 		hostport += ":" + port
 	}
-	normPath = u.EscapedPath()
-	if normPath == "" {
-		normPath = "/"
-	}
-	normPath = path.Clean(normPath)
-	if normPath == "." {
-		normPath = "/"
-	}
-	if normPath != "/" {
-		normPath = strings.TrimRight(normPath, "/")
-	}
+	normPath = normalizeMatchPath(u.EscapedPath())
 	return strings.ToLower(u.Scheme), hostport, normPath, nil
 }
 

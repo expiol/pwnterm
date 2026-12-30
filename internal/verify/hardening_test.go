@@ -32,6 +32,26 @@ func TestMatchFindingURLBinding(t *testing.T) {
 		{"different port rejected", "http://127.0.0.1:8080/api/v1/invoices/1001", "http://127.0.0.1:8081/api/v1/invoices/1001", "does not match the finding URL"},
 		{"different scheme rejected", "http://example.test/api/x", "https://example.test/api/x", "does not match the finding URL"},
 		{"case-sensitive path rejected", "http://example.test/Api/x", "http://example.test/api/x", "does not match the finding URL"},
+		// WAF path-filter bypass: an encoded unreserved character is the same
+		// endpoint as its literal form, so the 200-vs-403 control can bind.
+		{"encoded unreserved path matches literal", "http://127.0.0.1:8080/%66lag", "http://127.0.0.1:8080/flag", ""},
+		{"literal path matches encoded unreserved oracle", "http://127.0.0.1:8080/flag", "http://127.0.0.1:8080/%66lag", ""},
+		{"encoded unreserved path matches literal with query", "http://127.0.0.1:8080/%66lag", "http://127.0.0.1:8080/flag?probe=1", ""},
+		{"encoded unreserved hex is case-insensitive", "http://127.0.0.1:8080/%66lag", "http://127.0.0.1:8080/%66%6Cag", ""},
+		{"encoded unreserved trailing slash normalized", "http://127.0.0.1:8080/%66lag", "http://127.0.0.1:8080/flag/", ""},
+		{"encoded unreserved keeps path case-sensitive", "http://127.0.0.1:8080/%66lag", "http://127.0.0.1:8080/Flag", "does not match the finding URL"},
+		// A percent-encoded slash is a reserved character and must stay encoded:
+		// it is never a path separator, so it cannot alias a different endpoint.
+		{"encoded slash is not a path separator", "http://127.0.0.1:8080/a%2Fb", "http://127.0.0.1:8080/a/b", "does not match the finding URL"},
+		{"encoded slash path trailing slash normalized", "http://127.0.0.1:8080/a%2Fb", "http://127.0.0.1:8080/a%2Fb/", ""},
+		{"literal slash finding does not match encoded slash oracle", "http://127.0.0.1:8080/a/b", "http://127.0.0.1:8080/a%2Fb", "does not match the finding URL"},
+		// Encoded dot segments decode before path.Clean, matching how literal dot
+		// segments already normalize; they never collapse into the parent sibling.
+		{"encoded dot segments normalize like literal", "http://127.0.0.1:8080/b", "http://127.0.0.1:8080/a/%2e%2e/b", ""},
+		{"encoded dot segments do not alias sibling", "http://127.0.0.1:8080/a/b", "http://127.0.0.1:8080/a/%2e%2e/b", "does not match the finding URL"},
+		{"encoded traversal does not alias unrelated path", "http://127.0.0.1:8080/flag", "http://127.0.0.1:8080/x/%2e%2e/y", "does not match the finding URL"},
+		// Decoding is single-pass: double-encoded unreserved bytes stay distinct.
+		{"double-encoded unreserved is not decoded twice", "http://127.0.0.1:8080/%2566lag", "http://127.0.0.1:8080/flag", "does not match the finding URL"},
 		{"empty finding URL rejected", "", "http://example.test/api/x", "finding has no URL"},
 		{"empty finding URL with query rejected", "  ", "http://example.test/api/x", "finding has no URL"},
 	}

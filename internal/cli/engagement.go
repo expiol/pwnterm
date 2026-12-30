@@ -255,7 +255,9 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		if cerr != nil {
 			return "", cerr
 		}
-		return fmt.Sprintf("Posted %s update on %s (%s)", cmt.Kind, cmt.IssueKey, cmt.ID), nil
+		msg := fmt.Sprintf("Posted %s update on %s (%s)", cmt.Kind, cmt.IssueKey, cmt.ID)
+		msg += milestoneCommentBoardWarning(ctx, store, targetID, req.Milestone, req.BoardStatus)
+		return msg, nil
 
 	case "subtask":
 		parentRef := strings.TrimSpace(req.ParentTask)
@@ -599,6 +601,28 @@ func (a *App) ConfigureEngagement(ctx context.Context, req tools.EngagementConfi
 		})
 	}
 	return a.formatEngagementStatus("Engagement updated", &updated, notes), nil
+}
+
+// milestoneCommentBoardWarning explains that a deliverable milestone comment
+// alone does not move the Kanban board or create a report artifact. It is
+// appended to the comment result so an agent or operator does not mistake
+// "Posted deliverable update" for a completed close-out.
+func milestoneCommentBoardWarning(ctx context.Context, store *platform.Store, taskID, milestone, boardStatus string) string {
+	if strings.TrimSpace(boardStatus) != "" {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(milestone)) {
+	case "in_review", "completed":
+	default:
+		return ""
+	}
+	state := "the board status was not changed"
+	if store != nil {
+		if tk, err := store.GetTask(ctx, taskID); err == nil && strings.TrimSpace(tk.BoardStatus) != "" {
+			state = "the board status was not changed (still " + strings.TrimSpace(tk.BoardStatus) + ")"
+		}
+	}
+	return fmt.Sprintf(" Warning: %s and no report artifact was generated; a milestone comment does not close the engagement. Run configure_engagement action=report to generate the deliverable and move the board to in_review, or pass board_status explicitly (e.g. board_status=in_review for review, board_status=done when completed).", state)
 }
 
 func scopeReplacementDropsExclusion(existing, requested []string) bool {

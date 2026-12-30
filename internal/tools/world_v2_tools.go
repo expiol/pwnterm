@@ -483,6 +483,14 @@ func (t *manageCriteriaTool) Call(ctx context.Context, args json.RawMessage, too
 		if statement == "" {
 			return nil, fmt.Errorf("statement is required for set_objective")
 		}
+		// Preflight every criterion read-only before touching the objective or
+		// any criterion row. Objective lives in engagement.json and criteria in
+		// SQLite, so the two cannot share a transaction; validating the whole
+		// batch up front keeps a rejected request from leaving a half-applied
+		// objective/criteria set behind.
+		if err := preflightSetObjectiveCriteria(ctx, t.store, taskID, in.Criteria); err != nil {
+			return nil, err
+		}
 		obj := platform.Objective{
 			TaskID:           taskID,
 			Statement:        statement,
@@ -575,26 +583,50 @@ func (t *manageCriteriaTool) Call(ctx context.Context, args json.RawMessage, too
 	}
 }
 
-func upsertCriterionFromInput(ctx context.Context, store *platform.Store, taskID string, in criterionInput, linkedBy string) (platform.Criterion, error) {
+func criterionInputID(in criterionInput) string {
 	id := strings.TrimSpace(in.CriterionID)
 	if id == "" {
 		id = strings.TrimSpace(in.ID)
 	}
-	var criterion platform.Criterion
-	existing := false
-	if id != "" {
-		if found, err := store.GetCriterion(ctx, id); err == nil {
-			if found.TaskID != taskID {
-				return platform.Criterion{}, fmt.Errorf("criterion %s does not belong to the current task", id)
-			}
-			criterion = found
-			existing = true
-		} else if !errors.Is(err, platform.ErrNotFound) {
-			return platform.Criterion{}, err
-		}
+	return id
+}
+
+// criterionArtifactResolver turns artifact ids into evidence ids. The write
+// path materializes evidence for new artifacts; the preflight path only reads
+// existing evidence so validation stays side-effect free.
+type criterionArtifactResolver func(ctx context.Context, store *platform.Store, taskID string, artifactIDs []string) ([]string, error)
+
+func materializeArtifactEvidence(ctx context.Context, store *platform.Store, taskID string, artifactIDs []string) ([]string, error) {
+	return ensureEvidenceForArtifacts(ctx, store, taskID, artifactIDs, "", "")
+}
+
+func lookupCriterionForInput(ctx context.Context, store *platform.Store, taskID, id string) (platform.Criterion, bool, error) {
+	if id == "" {
+		return platform.Criterion{}, false, nil
 	}
-	if !existing {
-		criterion = platform.Criterion{ID: id, TaskID: taskID, Status: platform.CriterionUnmet}
+	found, err := store.GetCriterion(ctx, id)
+	if err != nil {
+		if errors.Is(err, platform.ErrNotFound) {
+			return platform.Criterion{}, false, nil
+		}
+		return platform.Criterion{}, false, err
+	}
+	if found.TaskID != taskID {
+		return platform.Criterion{}, false, fmt.Errorf("criterion %s does not belong to the current task", id)
+	}
+	return found, true, nil
+}
+
+// buildCriterionFromInput resolves one criterion input against its current
+// state without writing anything. Both the write path and the set_objective
+// preflight path use it, so statement/evidence/artifact resolution cannot
+// drift between validation and persistence.
+func buildCriterionFromInput(ctx context.Context, store *platform.Store, taskID string, in criterionInput, existing platform.Criterion, exists bool, resolveArtifacts criterionArtifactResolver) (platform.Criterion, error) {
+	var criterion platform.Criterion
+	if exists {
+		criterion = existing
+	} else {
+		criterion = platform.Criterion{ID: criterionInputID(in), TaskID: taskID, Status: platform.CriterionUnmet}
 	}
 	if strings.TrimSpace(in.Statement) != "" {
 		criterion.Statement = strings.TrimSpace(in.Statement)
@@ -607,7 +639,7 @@ func upsertCriterionFromInput(ctx context.Context, store *platform.Store, taskID
 	}
 	if in.Required != nil {
 		criterion.Required = *in.Required
-	} else if !existing {
+	} else if !exists {
 		criterion.Required = true
 	}
 	if len(in.RequiredEvidenceKinds) > 0 {
@@ -625,7 +657,7 @@ func upsertCriterionFromInput(ctx context.Context, store *platform.Store, taskID
 	evidenceIDs := append([]string(nil), criterion.EvidenceIDs...)
 	evidenceIDs = uniqueStrings(evidenceIDs, in.EvidenceIDs...)
 	if len(in.ArtifactIDs) > 0 {
-		artEvidenceIDs, err := ensureEvidenceForArtifacts(ctx, store, taskID, in.ArtifactIDs, "", "")
+		artEvidenceIDs, err := resolveArtifacts(ctx, store, taskID, in.ArtifactIDs)
 		if err != nil {
 			return platform.Criterion{}, err
 		}
@@ -633,7 +665,163 @@ func upsertCriterionFromInput(ctx context.Context, store *platform.Store, taskID
 	}
 	criterion.EvidenceIDs = evidenceIDs
 	criterion.TaskID = taskID
+	return criterion, nil
+}
+
+func upsertCriterionFromInput(ctx context.Context, store *platform.Store, taskID string, in criterionInput, linkedBy string) (platform.Criterion, error) {
+	id := criterionInputID(in)
+	existing, exists, err := lookupCriterionForInput(ctx, store, taskID, id)
+	if err != nil {
+		return platform.Criterion{}, err
+	}
+	criterion, err := buildCriterionFromInput(ctx, store, taskID, in, existing, exists, materializeArtifactEvidence)
+	if err != nil {
+		return platform.Criterion{}, err
+	}
 	return store.UpsertCriterion(ctx, criterion, linkedBy)
+}
+
+// resolveArtifactEvidenceReadOnly mirrors ensureEvidenceForArtifacts without
+// creating evidence. Artifacts that already have evidence contribute that
+// evidence id (and can therefore satisfy a verified criterion only if that
+// existing evidence is trusted-verified). Artifacts without evidence yet are
+// checked for existence and task ownership; the write path would create
+// unverified target-trust evidence for them, which can never satisfy the
+// verified-criterion requirement.
+func resolveArtifactEvidenceReadOnly(ctx context.Context, store *platform.Store, taskID string, artifactIDs []string) ([]string, error) {
+	if len(artifactIDs) == 0 {
+		return nil, nil
+	}
+	existing, _ := store.ListEvidence(ctx, taskID, "", 1000)
+	byArtifact := map[string]string{}
+	for _, ev := range existing {
+		if ev.ArtifactID != "" {
+			if _, ok := byArtifact[ev.ArtifactID]; !ok {
+				byArtifact[ev.ArtifactID] = ev.ID
+			}
+		}
+	}
+	var out []string
+	for _, rawID := range artifactIDs {
+		artID := strings.TrimSpace(rawID)
+		if artID == "" {
+			continue
+		}
+		if evID, ok := byArtifact[artID]; ok {
+			out = append(out, evID)
+			continue
+		}
+		art, err := store.GetArtifact(ctx, artID)
+		if err != nil {
+			return nil, err
+		}
+		if art.TaskID != taskID {
+			return nil, fmt.Errorf("artifact %s does not belong to the current task", art.ID)
+		}
+	}
+	return out, nil
+}
+
+func setObjectiveCriterionError(index int, id, statement string, err error) error {
+	label := id
+	if label == "" {
+		label = "(new)"
+	}
+	return fmt.Errorf("set_objective rejected before writing: criterion[%d] id=%s statement=%q: %w; objective and criteria were not modified", index+1, label, statement, err)
+}
+
+// preflightSetObjectiveCriteria performs the read-only validation that
+// store.UpsertCriterion applies to each criterion (status validity, trusted
+// evidence for status=verified, evidence existence and task ownership) for the
+// whole batch. It also simulates earlier inputs in the same batch so duplicate
+// criterion ids see the state the write path would produce. Any failure rejects
+// the entire set_objective request before the objective or any criterion is
+// written.
+func preflightSetObjectiveCriteria(ctx context.Context, store *platform.Store, taskID string, inputs []criterionInput) error {
+	if len(inputs) == 0 {
+		return nil
+	}
+	verifications, err := store.ListEvidenceVerifications(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	// Match the read-time authority ledger: the latest trusted verification row
+	// per evidence item decides whether it is verified; untrusted advisory rows
+	// never count.
+	lastTrusted := map[string]platform.EvidenceVerification{}
+	for _, v := range verifications {
+		evID := strings.TrimSpace(v.EvidenceID)
+		if evID == "" || !platform.TrustedVerificationRow(v) {
+			continue
+		}
+		lastTrusted[evID] = v
+	}
+	planned := map[string]platform.Criterion{}
+	for i, ci := range inputs {
+		id := criterionInputID(ci)
+		var existing platform.Criterion
+		exists := false
+		if id != "" {
+			if c, ok := planned[id]; ok {
+				existing, exists = c, true
+			} else {
+				existing, exists, err = lookupCriterionForInput(ctx, store, taskID, id)
+				if err != nil {
+					return setObjectiveCriterionError(i, id, strings.TrimSpace(ci.Statement), err)
+				}
+			}
+		}
+		displayStatement := strings.TrimSpace(ci.Statement)
+		if displayStatement == "" {
+			displayStatement = existing.Statement
+		}
+		criterion, err := buildCriterionFromInput(ctx, store, taskID, ci, existing, exists, resolveArtifactEvidenceReadOnly)
+		if err != nil {
+			return setObjectiveCriterionError(i, id, displayStatement, err)
+		}
+		displayStatement = criterion.Statement
+		displayID := criterion.ID
+		if displayID == "" {
+			displayID = id
+		}
+		switch criterion.Status {
+		case platform.CriterionUnmet, platform.CriterionPartial, platform.CriterionVerified, platform.CriterionFalsified:
+		default:
+			return setObjectiveCriterionError(i, displayID, displayStatement, fmt.Errorf("invalid criterion status %q", criterion.Status))
+		}
+		if criterion.Status == platform.CriterionVerified {
+			trustedEvidence := false
+			for _, evID := range criterion.EvidenceIDs {
+				if v, ok := lastTrusted[strings.TrimSpace(evID)]; ok && strings.EqualFold(strings.TrimSpace(v.Result), "verified") {
+					trustedEvidence = true
+					break
+				}
+			}
+			if !trustedEvidence {
+				return setObjectiveCriterionError(i, displayID, displayStatement, fmt.Errorf("%w: criterion %s cannot be marked verified without at least one supporting evidence item verified by deterministic_rule or operator", platform.ErrCriterionUnverified, criterion.ID))
+			}
+		}
+		for _, rawID := range criterion.EvidenceIDs {
+			evID := strings.TrimSpace(rawID)
+			if evID == "" {
+				continue
+			}
+			ev, err := store.GetEvidence(ctx, evID)
+			if err != nil {
+				if errors.Is(err, platform.ErrNotFound) {
+					return setObjectiveCriterionError(i, displayID, displayStatement, fmt.Errorf("%w: evidence %s does not exist in task %s", platform.ErrCriterionUnverified, evID, taskID))
+				}
+				return setObjectiveCriterionError(i, displayID, displayStatement, err)
+			}
+			if ev.TaskID != taskID {
+				return setObjectiveCriterionError(i, displayID, displayStatement, fmt.Errorf("%w: evidence %s does not exist in task %s", platform.ErrCriterionUnverified, evID, taskID))
+			}
+		}
+		if id != "" {
+			planned[id] = criterion
+		}
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------

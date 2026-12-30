@@ -453,6 +453,26 @@ func TestBooleanDiffInterleavedAndRejections(t *testing.T) {
 		if _, err := sameQuery.Normalize(); err == nil {
 			t.Fatal("identical false_url without false_body must be rejected")
 		}
+
+		// WAF path-filter bypass: the finding's percent-encoded unreserved path
+		// and its literal control are the same endpoint, so boolean-diff must
+		// accept the pair while keeping reserved %2F encoded.
+		encodedUnreserved := Input{
+			TaskID: "tsk", FindingID: "fnd", Oracle: OracleBooleanDiff,
+			URL:      "http://127.0.0.1:8080/%66lag?probe=1",
+			FalseURL: "http://127.0.0.1:8080/flag?probe=0",
+		}
+		if _, err := encodedUnreserved.Normalize(); err != nil {
+			t.Fatalf("encoded unreserved finding URL and literal false_url must bind: %v", err)
+		}
+		encodedSlash := Input{
+			TaskID: "tsk", FindingID: "fnd", Oracle: OracleBooleanDiff,
+			URL:      "http://127.0.0.1:8080/a%2Fb",
+			FalseURL: "http://127.0.0.1:8080/a/b",
+		}
+		if _, err := encodedSlash.Normalize(); err == nil || !strings.Contains(err.Error(), "normalized path") {
+			t.Fatalf("encoded slash false_url must not alias a literal separator, got %v", err)
+		}
 	})
 }
 

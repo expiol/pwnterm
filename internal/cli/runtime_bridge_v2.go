@@ -577,7 +577,10 @@ func (a *App) finalizeRunResult(res *query.ResultMessage) {
 				status = platform.RunStatusFailed
 			}
 		} else if tid := a.activeTaskID(); tid != "" {
-			if gate, gerr := store.EvaluateGoalGate(context.Background(), tid); gerr == nil && gate.TotalRequired > 0 && !gate.Allowed {
+			// The gate is authoritative even when no acceptance criteria exist:
+			// a task with zero criteria still needs trusted-verified evidence
+			// before its run may be recorded as verified.
+			if gate, gerr := store.EvaluateGoalGate(context.Background(), tid); gerr == nil && !gate.Allowed {
 				status = platform.RunStatusPartial
 				subtype = gate.RecommendedStatus
 			}
