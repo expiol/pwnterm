@@ -98,6 +98,29 @@ supplemental note, records an activity entry, and is reflected as
 `contradictionOverride` in verification truth. It is never exposed as an agent
 tool.
 
+## Operator adjudication and ESR/UBQ
+
+Operators can adjudicate a finding's real-world validity/support:
+
+```bash
+pwnterm finding adjudicate fnd_xxx --verdict true_positive --reason "manually confirmed against the captured response"
+pwnterm finding adjudicate fnd_xxx --verdict unsupported --reason "quote does not prove the authorization claim"
+pwnterm finding adjudicate fnd_xxx --clear
+```
+
+Supported verdicts: `true_positive`, `true_positive_extra`, `weak`, `debatable`,
+`false_positive`, `unsupported`. The verdict, operator, reason, note and
+timestamp are stored in the finding supplemental note and activity audit; it is
+never exposed as an agent tool.
+
+`pwnterm finding audit --task <id>` reports:
+
+- `ESR` = (`true_positive` + `true_positive_extra`) / adjudicated findings
+- `UBQ` = `unsupported` findings that carry a quote / adjudicated findings
+
+Both are operator-adjudicated descriptive metrics; they are not automatic
+truth and remain 0 until findings are adjudicated.
+
 ## Example
 
 ```json
@@ -128,7 +151,7 @@ tool.
 
 - Dedicated verifier/retester agent role in the scheduler (the operator-driven
   clean-room replay and retester primitive are now available).
-- ESR/UBQ and cost-to-verified evaluation metrics/adjudication.
+- Cost-to-verified evaluation metrics and broader benchmark adjudication.
 
 ## Deployment
 

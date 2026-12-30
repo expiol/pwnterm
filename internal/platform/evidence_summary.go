@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -10,20 +11,29 @@ import (
 // task. It is intentionally descriptive: it reports derived proof levels and
 // quote/control coverage, not a human-adjudicated precision score.
 type EvidenceSufficiencySummary struct {
-	TaskID                   string            `json:"taskId"`
-	TotalFindings            int               `json:"totalFindings"`
-	Verified                 int               `json:"verified"`
-	Candidates               int               `json:"candidates"`
-	QuoteVerified            int               `json:"quoteVerified"`
-	ControlVerified          int               `json:"controlVerified"`
-	VerifiedWithoutQuote     int               `json:"verifiedWithoutQuote"`
-	VerifiedWithoutControl   int               `json:"verifiedWithoutControl"`
-	AuthzFindings            int               `json:"authzFindings"`
-	AuthzVerified            int               `json:"authzVerified"`
-	AuthzVerifiedWithControl int               `json:"authzVerifiedWithControl"`
-	ContradictionOverrides   int               `json:"contradictionOverrides"`
-	ProofLevels              map[string]int    `json:"proofLevels"`
-	Rows                     []FindingAuditRow `json:"rows,omitempty"`
+	TaskID                   string         `json:"taskId"`
+	TotalFindings            int            `json:"totalFindings"`
+	Verified                 int            `json:"verified"`
+	Candidates               int            `json:"candidates"`
+	QuoteVerified            int            `json:"quoteVerified"`
+	ControlVerified          int            `json:"controlVerified"`
+	VerifiedWithoutQuote     int            `json:"verifiedWithoutQuote"`
+	VerifiedWithoutControl   int            `json:"verifiedWithoutControl"`
+	AuthzFindings            int            `json:"authzFindings"`
+	AuthzVerified            int            `json:"authzVerified"`
+	AuthzVerifiedWithControl int            `json:"authzVerifiedWithControl"`
+	ContradictionOverrides   int            `json:"contradictionOverrides"`
+	Adjudicated              int            `json:"adjudicated"`
+	Adjudications            map[string]int `json:"adjudications"`
+	SupportedFindings        int            `json:"supportedFindings"`
+	UnsupportedWithQuote     int            `json:"unsupportedWithQuote"`
+	// ESR is supportedFindings / adjudicated findings (percent). UBQ is
+	// unsupported-with-quote / adjudicated findings (percent). Both are 0 when
+	// no findings have been adjudicated.
+	ESR         float64           `json:"esrPercent"`
+	UBQ         float64           `json:"ubqPercent"`
+	ProofLevels map[string]int    `json:"proofLevels"`
+	Rows        []FindingAuditRow `json:"rows,omitempty"`
 }
 
 // FindingAuditRow is the per-finding projection used by `pwnterm finding audit`.
@@ -37,6 +47,8 @@ type FindingAuditRow struct {
 	QuoteVerified         bool   `json:"quoteVerified"`
 	ControlVerified       bool   `json:"controlVerified"`
 	ContradictionOverride bool   `json:"contradictionOverride,omitempty"`
+	Adjudication          string `json:"adjudication,omitempty"`
+	AdjudicationReason    string `json:"adjudicationReason,omitempty"`
 	ClaimType             string `json:"claimType,omitempty"`
 	Reason                string `json:"reason,omitempty"`
 }
@@ -61,6 +73,10 @@ func (s *Store) EvidenceSufficiencySummary(ctx context.Context, taskID string) (
 			ProofLevelControlBound:    0,
 			ProofLevelQuoteAndControl: 0,
 		},
+		Adjudications: map[string]int{},
+	}
+	for _, verdict := range Adjudications() {
+		out.Adjudications[verdict] = 0
 	}
 	for _, f := range findings {
 		truth, terr := s.EvaluateFindingVerification(ctx, f)
@@ -81,6 +97,18 @@ func (s *Store) EvidenceSufficiencySummary(ctx context.Context, taskID string) (
 		}
 		if truth.ContradictionOverride {
 			out.ContradictionOverrides++
+		}
+		if f.Adjudication != "" {
+			out.Adjudicated++
+			out.Adjudications[f.Adjudication]++
+			switch f.Adjudication {
+			case AdjudicationTruePositive, AdjudicationTruePositiveExtra:
+				out.SupportedFindings++
+			case AdjudicationUnsupported:
+				if strings.TrimSpace(f.Quote) != "" {
+					out.UnsupportedWithQuote++
+				}
+			}
 		}
 		if truth.Verified && !truth.QuoteVerified {
 			out.VerifiedWithoutQuote++
@@ -106,8 +134,13 @@ func (s *Store) EvidenceSufficiencySummary(ctx context.Context, taskID string) (
 			Verification: truth.Level, ProofLevel: truth.ProofLevel,
 			QuoteVerified: truth.QuoteVerified, ControlVerified: truth.ControlVerified,
 			ContradictionOverride: truth.ContradictionOverride,
-			ClaimType:             f.ClaimType, Reason: truth.Reason,
+			Adjudication:          f.Adjudication, AdjudicationReason: f.AdjudicationReason,
+			ClaimType: f.ClaimType, Reason: truth.Reason,
 		})
+	}
+	if out.Adjudicated > 0 {
+		out.ESR = math.Round(float64(out.SupportedFindings)*1000/float64(out.Adjudicated)) / 10
+		out.UBQ = math.Round(float64(out.UnsupportedWithQuote)*1000/float64(out.Adjudicated)) / 10
 	}
 	return out, nil
 }

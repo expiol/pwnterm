@@ -1581,6 +1581,11 @@ func (s *Store) CreateFinding(ctx context.Context, finding Finding) (Finding, er
 		ContradictionOverrideReason: finding.ContradictionOverrideReason,
 		ContradictionOverrideNote:   finding.ContradictionOverrideNote,
 		ContradictionOverrideAt:     finding.ContradictionOverrideAt,
+		Adjudication:                finding.Adjudication,
+		AdjudicationBy:              finding.AdjudicationBy,
+		AdjudicationReason:          finding.AdjudicationReason,
+		AdjudicationNote:            finding.AdjudicationNote,
+		AdjudicationAt:              finding.AdjudicationAt,
 	})
 	_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
 		TaskID:       finding.TaskID,
@@ -1665,6 +1670,11 @@ func (s *Store) UpdateFinding(ctx context.Context, finding Finding) (Finding, er
 		ContradictionOverrideReason: finding.ContradictionOverrideReason,
 		ContradictionOverrideNote:   finding.ContradictionOverrideNote,
 		ContradictionOverrideAt:     finding.ContradictionOverrideAt,
+		Adjudication:                finding.Adjudication,
+		AdjudicationBy:              finding.AdjudicationBy,
+		AdjudicationReason:          finding.AdjudicationReason,
+		AdjudicationNote:            finding.AdjudicationNote,
+		AdjudicationAt:              finding.AdjudicationAt,
 	})
 	updated, err := s.GetFinding(ctx, finding.ID)
 	if err == nil {
@@ -1763,6 +1773,11 @@ type findingSupplementalNote struct {
 	ContradictionOverrideReason string     `json:"contradictionOverrideReason,omitempty"`
 	ContradictionOverrideNote   string     `json:"contradictionOverrideNote,omitempty"`
 	ContradictionOverrideAt     *time.Time `json:"contradictionOverrideAt,omitempty"`
+	Adjudication                string     `json:"adjudication,omitempty"`
+	AdjudicationBy              string     `json:"adjudicationBy,omitempty"`
+	AdjudicationReason          string     `json:"adjudicationReason,omitempty"`
+	AdjudicationNote            string     `json:"adjudicationNote,omitempty"`
+	AdjudicationAt              *time.Time `json:"adjudicationAt,omitempty"`
 }
 
 func (s *Store) saveFindingNotes(ctx context.Context, taskID, findingID string, note findingSupplementalNote) error {
@@ -1779,9 +1794,13 @@ func (s *Store) saveFindingNotes(ctx context.Context, taskID, findingID string, 
 	note.ContradictionOverrideBy = strings.TrimSpace(note.ContradictionOverrideBy)
 	note.ContradictionOverrideReason = strings.TrimSpace(note.ContradictionOverrideReason)
 	note.ContradictionOverrideNote = strings.TrimSpace(note.ContradictionOverrideNote)
+	note.Adjudication = strings.TrimSpace(note.Adjudication)
+	note.AdjudicationBy = strings.TrimSpace(note.AdjudicationBy)
+	note.AdjudicationReason = strings.TrimSpace(note.AdjudicationReason)
+	note.AdjudicationNote = strings.TrimSpace(note.AdjudicationNote)
 	var engDir string
 	var err error
-	if note.Counterevidence == "" && note.Assumptions == "" && note.ClaimType == "" && note.Quote == "" && note.ControlRequest == "" && len(note.ControlEvidenceIDs) == 0 && !note.ContradictionOverride {
+	if note.Counterevidence == "" && note.Assumptions == "" && note.ClaimType == "" && note.Quote == "" && note.ControlRequest == "" && len(note.ControlEvidenceIDs) == 0 && !note.ContradictionOverride && note.Adjudication == "" {
 		engDir, err = s.EngagementDir(ctx, taskID)
 		if err != nil || engDir == "" {
 			return nil
@@ -1844,6 +1863,11 @@ func (s *Store) enrichFindingNotes(ctx context.Context, findings []Finding) {
 			findings[i].ContradictionOverrideReason = note.ContradictionOverrideReason
 			findings[i].ContradictionOverrideNote = note.ContradictionOverrideNote
 			findings[i].ContradictionOverrideAt = note.ContradictionOverrideAt
+			findings[i].Adjudication = note.Adjudication
+			findings[i].AdjudicationBy = note.AdjudicationBy
+			findings[i].AdjudicationReason = note.AdjudicationReason
+			findings[i].AdjudicationNote = note.AdjudicationNote
+			findings[i].AdjudicationAt = note.AdjudicationAt
 		}
 	}
 }

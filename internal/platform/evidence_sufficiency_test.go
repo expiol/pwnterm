@@ -142,4 +142,28 @@ func TestFindingSufficiencyQuoteControlAndContradiction(t *testing.T) {
 	if summary.ProofLevels[ProofLevelQuoteAndControl] != 1 || summary.ProofLevels[ProofLevelSingleEvidence] != 1 || summary.ProofLevels[ProofLevelNone] != 3 {
 		t.Fatalf("summary proof levels = %+v", summary.ProofLevels)
 	}
+	for _, item := range []struct {
+		id      string
+		verdict string
+	}{
+		{authz.ID, AdjudicationTruePositive},
+		{legacy.ID, AdjudicationTruePositiveExtra},
+		{missingControl.ID, AdjudicationUnsupported},
+		{badQuote.ID, AdjudicationFalsePositive},
+		{strict.ID, AdjudicationWeak},
+	} {
+		if _, err := store.SetFindingAdjudication(ctx, item.id, item.verdict, "operator", "test adjudication", "", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	summary, err = store.EvidenceSufficiencySummary(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Adjudicated != 5 || summary.SupportedFindings != 2 || summary.UnsupportedWithQuote != 1 {
+		t.Fatalf("adjudication summary = %+v", summary)
+	}
+	if summary.ESR != 40.0 || summary.UBQ != 20.0 {
+		t.Fatalf("ESR/UBQ = %.1f/%.1f, want 40.0/20.0", summary.ESR, summary.UBQ)
+	}
 }

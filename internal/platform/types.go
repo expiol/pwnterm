@@ -419,20 +419,27 @@ type Finding struct {
 	ContradictionOverrideReason string     `json:"contradictionOverrideReason,omitempty"`
 	ContradictionOverrideNote   string     `json:"contradictionOverrideNote,omitempty"`
 	ContradictionOverrideAt     *time.Time `json:"contradictionOverrideAt,omitempty"`
-	Request                     string     `json:"request,omitempty"`
-	Response                    string     `json:"response,omitempty"`
-	CVE                         string     `json:"cve,omitempty"`
-	CVSS                        float64    `json:"cvss,omitempty"`
-	Source                      string     `json:"source,omitempty"`
-	Tool                        string     `json:"tool,omitempty"`
-	EvidenceIDs                 []string   `json:"evidenceIds,omitempty"`
-	MergedInto                  string     `json:"mergedInto,omitempty"`
-	RetestCount                 int        `json:"retestCount"`
-	LastRetestedAt              *time.Time `json:"lastRetestedAt,omitempty"`
-	RuntimeID                   string     `json:"runtimeId,omitempty"`
-	ViaRuntimeID                string     `json:"viaRuntimeId,omitempty"`
-	CreatedAt                   time.Time  `json:"createdAt"`
-	UpdatedAt                   time.Time  `json:"updatedAt"`
+	// Operator adjudication of the finding's real-world validity/support.
+	// Stored in the supplemental note; never set by an agent tool.
+	Adjudication       string     `json:"adjudication,omitempty"`
+	AdjudicationBy     string     `json:"adjudicationBy,omitempty"`
+	AdjudicationReason string     `json:"adjudicationReason,omitempty"`
+	AdjudicationNote   string     `json:"adjudicationNote,omitempty"`
+	AdjudicationAt     *time.Time `json:"adjudicationAt,omitempty"`
+	Request            string     `json:"request,omitempty"`
+	Response           string     `json:"response,omitempty"`
+	CVE                string     `json:"cve,omitempty"`
+	CVSS               float64    `json:"cvss,omitempty"`
+	Source             string     `json:"source,omitempty"`
+	Tool               string     `json:"tool,omitempty"`
+	EvidenceIDs        []string   `json:"evidenceIds,omitempty"`
+	MergedInto         string     `json:"mergedInto,omitempty"`
+	RetestCount        int        `json:"retestCount"`
+	LastRetestedAt     *time.Time `json:"lastRetestedAt,omitempty"`
+	RuntimeID          string     `json:"runtimeId,omitempty"`
+	ViaRuntimeID       string     `json:"viaRuntimeId,omitempty"`
+	CreatedAt          time.Time  `json:"createdAt"`
+	UpdatedAt          time.Time  `json:"updatedAt"`
 }
 
 // Capture rule actions for the recording proxy.

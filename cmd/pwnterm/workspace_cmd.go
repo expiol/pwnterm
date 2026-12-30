@@ -45,6 +45,11 @@ var (
 	wsOverrideNote   string
 	wsOverrideBy     string
 	wsOverrideClear  bool
+	wsAdjudication   string
+	wsAdjReason      string
+	wsAdjNote        string
+	wsAdjBy          string
+	wsAdjClear       bool
 
 	wsTargetTask string
 )
@@ -267,6 +272,8 @@ var findingAuditCmd = &cobra.Command{
 		fmt.Printf("quoteVerified=%d controlVerified=%d verifiedWithoutQuote=%d verifiedWithoutControl=%d\n",
 			summary.QuoteVerified, summary.ControlVerified, summary.VerifiedWithoutQuote, summary.VerifiedWithoutControl)
 		fmt.Printf("authz findings=%d verified=%d verifiedWithControl=%d\n", summary.AuthzFindings, summary.AuthzVerified, summary.AuthzVerifiedWithControl)
+		fmt.Printf("adjudicated=%d supported=%d unsupportedWithQuote=%d ESR=%.1f%% UBQ=%.1f%%\n",
+			summary.Adjudicated, summary.SupportedFindings, summary.UnsupportedWithQuote, summary.ESR, summary.UBQ)
 		if len(summary.Rows) == 0 {
 			return nil
 		}
@@ -310,6 +317,42 @@ var findingOverrideContradictionCmd = &cobra.Command{
 			fmt.Printf("cleared contradiction override for %s\n", updated.ID)
 		} else {
 			fmt.Printf("recorded contradiction override for %s by=%s reason=%s\n", updated.ID, updated.ContradictionOverrideBy, updated.ContradictionOverrideReason)
+		}
+		return nil
+	},
+}
+
+var findingAdjudicateCmd = &cobra.Command{
+	Use:   "adjudicate <finding-id>",
+	Short: "Operator-only adjudication of a finding's validity/support",
+	Long: "Record or clear an operator adjudication used for evidence-quality metrics " +
+		"(ESR/UBQ). This command is local CLI-only and is never exposed as an agent tool. " +
+		"The verdict, operator, reason and timestamp are stored in the finding supplemental note and activity audit.",
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		svc, closeDB, err := openWorkspace()
+		if err != nil {
+			return err
+		}
+		defer closeDB()
+		updated, err := svc.Store().SetFindingAdjudication(
+			context.Background(), args[0], wsAdjudication, wsAdjBy, wsAdjReason, wsAdjNote, wsAdjClear,
+		)
+		if err != nil {
+			return err
+		}
+		if jsonFlag {
+			raw, err := json.MarshalIndent(updated, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(raw))
+			return nil
+		}
+		if wsAdjClear {
+			fmt.Printf("cleared adjudication for %s\n", updated.ID)
+		} else {
+			fmt.Printf("recorded adjudication for %s verdict=%s by=%s\n", updated.ID, updated.Adjudication, updated.AdjudicationBy)
 		}
 		return nil
 	},
@@ -687,7 +730,7 @@ func initWorkspaceCmds() {
 	rootCmd.AddCommand(taskCmd, findingCmd, evidenceCmd, assetCmd, reportCmd, statsCmd, targetCmd)
 	taskCmd.AddCommand(taskListCmd, taskCreateCmd, taskShowCmd, taskScopeCmd)
 	targetCmd.AddCommand(targetListCmd, targetApproveCmd, targetDenyCmd)
-	findingCmd.AddCommand(findingListCmd, findingAuditCmd, findingOverrideContradictionCmd)
+	findingCmd.AddCommand(findingListCmd, findingAuditCmd, findingOverrideContradictionCmd, findingAdjudicateCmd)
 	evidenceCmd.AddCommand(evidenceVerifyCmd)
 	assetCmd.AddCommand(assetListCmd)
 	reportCmd.AddCommand(reportGenerateCmd, reportBundleCmd, reportFindingsCSVCmd)
@@ -714,6 +757,11 @@ func initWorkspaceCmds() {
 	findingOverrideContradictionCmd.Flags().StringVar(&wsOverrideNote, "note", "", "optional audit note")
 	findingOverrideContradictionCmd.Flags().StringVar(&wsOverrideBy, "by", "operator", "operator identity recorded with the override")
 	findingOverrideContradictionCmd.Flags().BoolVar(&wsOverrideClear, "clear", false, "clear the contradiction override")
+	findingAdjudicateCmd.Flags().StringVar(&wsAdjudication, "verdict", "", "adjudication verdict: true_positive | true_positive_extra | weak | debatable | false_positive | unsupported")
+	findingAdjudicateCmd.Flags().StringVar(&wsAdjReason, "reason", "", "operator reason (required unless --clear)")
+	findingAdjudicateCmd.Flags().StringVar(&wsAdjNote, "note", "", "optional audit note")
+	findingAdjudicateCmd.Flags().StringVar(&wsAdjBy, "by", "operator", "operator identity recorded with the adjudication")
+	findingAdjudicateCmd.Flags().BoolVar(&wsAdjClear, "clear", false, "clear the adjudication")
 	evidenceVerifyCmd.Flags().StringVar(&wsEvidenceTask, "task", "", "task id (or issue key) owning the evidence")
 	evidenceVerifyCmd.Flags().StringVar(&wsEvidenceID, "evidence", "", "evidence id (evd_...) to verify")
 	evidenceVerifyCmd.Flags().StringVar(&wsEvidenceResult, "result", "", "operator result: verified|contradicted|partial|insufficient (required)")

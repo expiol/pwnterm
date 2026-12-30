@@ -26,6 +26,48 @@ const (
 	ProofLevelQuoteAndControl = "quote_and_control"
 )
 
+// Operator adjudication verdicts used for evidence-quality metrics.
+const (
+	AdjudicationTruePositive      = "true_positive"
+	AdjudicationTruePositiveExtra = "true_positive_extra"
+	AdjudicationWeak              = "weak"
+	AdjudicationDebatable         = "debatable"
+	AdjudicationFalsePositive     = "false_positive"
+	AdjudicationUnsupported       = "unsupported"
+)
+
+// Adjudications returns all operator adjudication verdicts in display order.
+func Adjudications() []string {
+	return []string{
+		AdjudicationTruePositive,
+		AdjudicationTruePositiveExtra,
+		AdjudicationWeak,
+		AdjudicationDebatable,
+		AdjudicationFalsePositive,
+		AdjudicationUnsupported,
+	}
+}
+
+// NormalizeAdjudication maps common aliases onto canonical verdicts.
+func NormalizeAdjudication(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true_positive", "tp", "true-positive", "valid":
+		return AdjudicationTruePositive, true
+	case "true_positive_extra", "tp_extra", "tp-extra", "extra":
+		return AdjudicationTruePositiveExtra, true
+	case "weak", "weak_evidence", "weak-evidence":
+		return AdjudicationWeak, true
+	case "debatable", "disputed":
+		return AdjudicationDebatable, true
+	case "false_positive", "fp", "false-positive", "invalid":
+		return AdjudicationFalsePositive, true
+	case "unsupported", "not_supported", "unsupported_but_quoted":
+		return AdjudicationUnsupported, true
+	default:
+		return "", false
+	}
+}
+
 // NormalizeClaimType maps common aliases onto the coarse claim taxonomy and
 // reports whether the input was recognized. An empty value defaults to other.
 func NormalizeClaimType(raw string) (string, bool) {
