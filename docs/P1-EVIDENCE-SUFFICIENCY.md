@@ -46,6 +46,20 @@ recompute the current fingerprint and set `stale=true` when it differs. A
 retest, new finding, evidence verification/contradiction or evidence link
 change therefore marks older reports stale until regenerated.
 
+## Evidence-sufficiency audit
+
+Operators can inspect the derived proof distribution with:
+
+```bash
+pwnterm finding audit --task tsk_xxx
+pwnterm finding audit --task tsk_xxx --json
+```
+
+The summary reports total/verified/candidate counts, proof-level distribution,
+quote/control coverage, verified findings missing quote/control, and authz
+findings verified with control evidence. This is a descriptive metric snapshot,
+not a human-adjudicated precision score.
+
 ## Example
 
 ```json
@@ -69,6 +83,8 @@ change therefore marks older reports stale until regenerated.
   rejection, control evidence binding and candidate behavior.
 - `internal/platform/report_version_test.go`: evidence version and stale
   detection after finding changes.
+- `pwnterm finding audit` / `Store.EvidenceSufficiencySummary`: proof-level and
+  quote/control coverage metrics.
 
 ## Remaining P1 work
 

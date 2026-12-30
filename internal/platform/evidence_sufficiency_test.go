@@ -105,4 +105,24 @@ func TestFindingSufficiencyQuoteControlAndContradiction(t *testing.T) {
 	if !truth.Verified {
 		t.Fatalf("legacy per-evidence truth = %+v", truth)
 	}
+
+	summary, err := store.EvidenceSufficiencySummary(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.TotalFindings != 5 || summary.Verified != 2 || summary.Candidates != 3 {
+		t.Fatalf("summary totals = %+v", summary)
+	}
+	if summary.QuoteVerified != 2 || summary.ControlVerified != 1 {
+		t.Fatalf("summary quote/control = %+v", summary)
+	}
+	if summary.AuthzFindings != 2 || summary.AuthzVerified != 1 || summary.AuthzVerifiedWithControl != 1 {
+		t.Fatalf("summary authz = %+v", summary)
+	}
+	if summary.VerifiedWithoutQuote != 1 || summary.VerifiedWithoutControl != 1 {
+		t.Fatalf("summary verified gaps = %+v", summary)
+	}
+	if summary.ProofLevels[ProofLevelQuoteAndControl] != 1 || summary.ProofLevels[ProofLevelSingleEvidence] != 1 || summary.ProofLevels[ProofLevelNone] != 3 {
+		t.Fatalf("summary proof levels = %+v", summary.ProofLevels)
+	}
 }

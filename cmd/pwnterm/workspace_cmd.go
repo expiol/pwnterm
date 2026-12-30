@@ -227,6 +227,54 @@ var findingListCmd = &cobra.Command{
 	},
 }
 
+var findingAuditCmd = &cobra.Command{
+	Use:   "audit --task <task>",
+	Short: "Summarize finding proof levels and quote/control coverage",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if strings.TrimSpace(wsTask) == "" {
+			return fmt.Errorf("--task is required (task id or issue key)")
+		}
+		svc, closeDB, err := openWorkspace()
+		if err != nil {
+			return err
+		}
+		defer closeDB()
+		task, err := svc.Store().GetTask(context.Background(), wsTask)
+		if err != nil {
+			return err
+		}
+		summary, err := svc.Store().EvidenceSufficiencySummary(context.Background(), task.ID)
+		if err != nil {
+			return err
+		}
+		if jsonFlag {
+			raw, err := json.MarshalIndent(summary, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(raw))
+			return nil
+		}
+		fmt.Printf("task %s (%s): findings=%d verified=%d candidates=%d\n", task.Name, task.ID, summary.TotalFindings, summary.Verified, summary.Candidates)
+		fmt.Printf("proof levels: none=%d single=%d quote=%d control=%d quote+control=%d\n",
+			summary.ProofLevels[platform.ProofLevelNone], summary.ProofLevels[platform.ProofLevelSingleEvidence],
+			summary.ProofLevels[platform.ProofLevelQuoteBound], summary.ProofLevels[platform.ProofLevelControlBound],
+			summary.ProofLevels[platform.ProofLevelQuoteAndControl])
+		fmt.Printf("quoteVerified=%d controlVerified=%d verifiedWithoutQuote=%d verifiedWithoutControl=%d\n",
+			summary.QuoteVerified, summary.ControlVerified, summary.VerifiedWithoutQuote, summary.VerifiedWithoutControl)
+		fmt.Printf("authz findings=%d verified=%d verifiedWithControl=%d\n", summary.AuthzFindings, summary.AuthzVerified, summary.AuthzVerifiedWithControl)
+		if len(summary.Rows) == 0 {
+			return nil
+		}
+		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(w, "ID\tSEVERITY\tVERIFY\tPROOF\tQUOTE\tCONTROL\tTITLE")
+		for _, row := range summary.Rows {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%t\t%t\t%s\n", row.FindingID, row.Severity, row.Verification, row.ProofLevel, row.QuoteVerified, row.ControlVerified, row.Title)
+		}
+		return w.Flush()
+	},
+}
+
 var evidenceCmd = &cobra.Command{
 	Use:   "evidence",
 	Short: "Operator-only evidence verification (promotes genuinely evidenced findings)",
@@ -599,7 +647,7 @@ func initWorkspaceCmds() {
 	rootCmd.AddCommand(taskCmd, findingCmd, evidenceCmd, assetCmd, reportCmd, statsCmd, targetCmd)
 	taskCmd.AddCommand(taskListCmd, taskCreateCmd, taskShowCmd, taskScopeCmd)
 	targetCmd.AddCommand(targetListCmd, targetApproveCmd, targetDenyCmd)
-	findingCmd.AddCommand(findingListCmd)
+	findingCmd.AddCommand(findingListCmd, findingAuditCmd)
 	evidenceCmd.AddCommand(evidenceVerifyCmd)
 	assetCmd.AddCommand(assetListCmd)
 	reportCmd.AddCommand(reportGenerateCmd, reportBundleCmd, reportFindingsCSVCmd)
@@ -621,6 +669,7 @@ func initWorkspaceCmds() {
 	findingListCmd.Flags().StringVar(&wsStatus, "status", "", "filter by status")
 	findingListCmd.Flags().StringVar(&wsQuery, "query", "", "search title/target")
 	findingListCmd.Flags().IntVar(&wsLimit, "limit", 500, "max rows")
+	findingAuditCmd.Flags().StringVar(&wsTask, "task", "", "task id or issue key (required)")
 	evidenceVerifyCmd.Flags().StringVar(&wsEvidenceTask, "task", "", "task id (or issue key) owning the evidence")
 	evidenceVerifyCmd.Flags().StringVar(&wsEvidenceID, "evidence", "", "evidence id (evd_...) to verify")
 	evidenceVerifyCmd.Flags().StringVar(&wsEvidenceResult, "result", "", "operator result: verified|contradicted|partial|insufficient (required)")
