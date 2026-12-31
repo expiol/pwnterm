@@ -194,6 +194,6 @@ runs; summing every run would double count.
 
 ## Deployment
 
-The self-hosted evaluation server runs the official `v3.14.0` release
-(`sha256 7c5a1d3a34433836e5e0f96b86a617a5f43aa27e85fc2cc7f8c33527deea45f0`);
-the official release is `v3.14.0`.
+The self-hosted evaluation server runs the official `v3.15.0` release
+(`sha256 07e9b2e52221f3c00c5d77ba087e3be50456cbf92af21d6d0c2c544a58584b39`);
+the official release is `v3.15.0`.

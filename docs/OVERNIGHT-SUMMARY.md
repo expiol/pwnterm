@@ -135,11 +135,48 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
   - Raw artifacts remain outside git; see
     [TRACE-DRIVEN-MEMORY-V3.14.md](TRACE-DRIVEN-MEMORY-V3.14.md).
 
+### v3.15.0 release verification
+
+- `go test ./... -count=1`: passing; `go vet ./...`: clean;
+  `golangci-lint run ./cmd/... ./internal/...`: 0 issues.
+- `pwnterm-eval` non-live on the v3.15.0 binary: **29 passed, 3 deselected**;
+  Web UI gate (typecheck, 169 tests, production build) passed in the release
+  workflow.
+- Release workflow run `53002267302` (`v3.15.0`): success — test, race, lint and
+  Web gates, all platform binaries, GitHub release, npm `pwnterm@3.15.0` and
+  Homebrew formula `3.15.0`.
+- Live trace verification on the official v3.14.0 binary:
+  - Workspace PWN-23 memory-reliant fresh session `run_e28080800d27`: 12 turns,
+    13.1 min, final summary; recalled both candidates/facts, probed 9 new
+    JS-derived endpoints (8/9 unique new), refined Feishu signature
+    reproducibility; 16 prior `traffic_search` reads motivated bounded-review
+    guidance.
+  - Selfbi PWN-40 fresh session `run_d8cd05aa0876`: left the old
+    `/decision/file`/`ReportServer` WAF loop for login/WebSocket/deployment
+    surfaces; 15-minute external timeout with no final summary after a
+    419-second single-turn gateway latency spike, motivating the visible run
+    clock.
+  - Official v3.14.0 read-only smoke `run_243afcc102fc` validated the
+    effective-message/thinking/omission/tail trace fields.
+- Official v3.15.0 read-only smoke after deployment
+  (`run_f73adba1d2f8`): 1 turn, 18.1 s, zero new probes, concise summary;
+  `effective_message_chars=68,748`, `thinking_chars=51,667`,
+  `runtime_tail_chars=5,680`.
+- Official v3.15.0 bounded live validation (`run_df5be8d063a5`, PWN-40 new
+  conversation, 12-minute operator time box): 25 turns, 8.1 min, headless
+  success and final summary; 38 HTTP probes, 1 prior `traffic_search`, no old
+  WAF loop; new low candidate `fnd_d33625dc5e27` with 4 linked evidence.
+  Run Clock became visible at the 5-minute boundary (`runtime_tail_chars`
+  5,825→6,052), and the model explicitly wrapped up at "~7m18s elapsed" /
+  "~8 min" and delivered the summary.
+- v3.15 details and remaining work:
+  [TRACE-DRIVEN-V3.15.md](TRACE-DRIVEN-V3.15.md).
+
 ## Current server state
 
-- Release `v3.14.0` published: GitHub release, cross-platform binaries, Web UI bundle,
+- Release `v3.15.0` published: GitHub release, cross-platform binaries, Web UI bundle,
   npm package and Homebrew formula; server runs the official linux-amd64 asset.
-- `pwnterm` binary: `3.14.0`, `sha256 7c5a1d3a34433836e5e0f96b86a617a5f43aa27e85fc2cc7f8c33527deea45f0`; Web bundle `3.14.0`, `sha256 26c8131a45d6b6c60f7f45eb45655774bfea59eabef7d4bbcf2fc1ee2c311764`.
+- `pwnterm` binary: `3.15.0`, `sha256 07e9b2e52221f3c00c5d77ba087e3be50456cbf92af21d6d0c2c544a58584b39`; Web bundle `3.15.0`, `sha256 1613ebb138da94c32544de89f153dd6b797603f89d637561bcfd42a96a5abee2`.
 - `/remote` daemon listens on `*:8787` with the original TLS certificate fingerprint.
 - `pwnterm-daemon`, `pwnterm-safety-watchdog`, `pwnterm-artex-labnet`: active.
 - `/remote` sessions survive daemon restarts via a persisted cookie secret;
