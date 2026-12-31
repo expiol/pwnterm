@@ -89,11 +89,33 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
 - Server migration: schema v23, 55 legacy runs backfilled into 55
   `ses_legacy_<runID>` conversations, all 58 runs linked to a session.
 
+### v3.13.0 release verification
+
+- `go test ./... -count=1`: passing; `go vet ./...`: clean;
+  `golangci-lint run ./cmd/... ./internal/...`: 0 issues.
+- Web UI: typecheck, **169** unit tests and production build passing.
+- `pwnterm-eval` non-live on the v3.13.0 binary: **29 passed, 3 deselected**
+  (footprint prompt ceiling aligned to the trace-driven guidance).
+- Release workflow run `52874539421` (`v3.13.0`): success — test, race, lint and
+  Web gates, all platform binaries, GitHub release, npm `pwnterm@3.13.0` and
+  Homebrew formula.
+- Trace-driven harness verification on the free gateway:
+  - selfbi baseline `run_4620209071fa` (44 turns, 40 min timeout) vs
+    post-fix `run_f4d08080c732` (42 turns, 19.3 min, final summary):
+    prompt tokens −35.8%, output −55.2%, reasoning −60.6%, cost −51.9%,
+    cache 85.2%→88.7%, tool-schema changes 2→1, evidence 2→7.
+  - itsms candidate validation `run_6f3bb65d2a4a`: 10 turns / 3.2 min bounded
+    pass, 4 target probes, final summary, medium **candidate** open-redirect
+    finding `fnd_27122c2c8337` (evidence `evd_868f7f9a4b72`, unverified);
+    OPTIONS method override ignored, `/douc` service not an open redirect.
+  - Raw trace/RunEvent artifacts remain outside git; see
+    [TRACE-DRIVEN-HARNESS-FIXES.md](TRACE-DRIVEN-HARNESS-FIXES.md).
+
 ## Current server state
 
-- Release `v3.12.0` published: GitHub release, cross-platform binaries, Web UI bundle,
+- Release `v3.13.0` published: GitHub release, cross-platform binaries, Web UI bundle,
   npm package and Homebrew formula; server runs the official linux-amd64 asset.
-- `pwnterm` binary: `3.12.0`, `sha256 ae3013fd3ef39dfda5746d3679585abce3055f28fb451bba4f398fe793651668`; Web bundle `3.12.0`, `sha256 d4c54b7bf61e26543aa64a3284be4d18909bb105e8d18ab4acaacd0f47e0f243`.
+- `pwnterm` binary: `3.13.0`, `sha256 764d682a87465cc4390c3ba18275a4995e3310959c67d8dbdf5d07b2db1e04a6`; Web bundle `3.13.0`, `sha256 66dea37fa97b6c16a046120ccbe94210473bb3d6e5accc62b85d69cb3f9330d7`.
 - `/remote` daemon listens on `*:8787` with the original TLS certificate fingerprint.
 - `pwnterm-daemon`, `pwnterm-safety-watchdog`, `pwnterm-artex-labnet`: active.
 - `/remote` sessions survive daemon restarts via a persisted cookie secret;
@@ -104,6 +126,10 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
   see [TRANSCRIPT-UNIFICATION.md](TRANSCRIPT-UNIFICATION.md).
 - v3.12.0 adds durable Conversations (Sessions), a Run Console, run history and
   engagement/session/run navigation; see [SESSION-MODEL.md](SESSION-MODEL.md).
+- v3.13.0 adds traffic-exchange detail reads, task-bound tool isolation,
+  historical-reasoning omission, bounded-pass close-out/WAF timebox and
+  trace-driven prompt/harness hardening; see
+  [TRACE-DRIVEN-HARNESS-FIXES.md](TRACE-DRIVEN-HARNESS-FIXES.md).
 - SSH is key-only (`PasswordAuthentication no`, root `without-password`).
 - `safety.log`: no new alerts; no SRC queue is auto-started.
 

@@ -1,10 +1,19 @@
-# Trace-Driven Harness Fixes (post-v3.12.0)
+# Trace-Driven Harness Fixes (released in v3.13.0)
 
 This pass started from real SRC runs on the self-hosted server using the free
 `deepseek-flash` gateway (1M context, max turns unlimited). Two baseline runs and
 two post-fix runs were compared from `TraceEvent` JSONL plus the durable
 `RunEvent` transcript. Raw artifacts stayed out of git under `/tmp` and
 `/root/pwnterm-runs/`.
+
+Released as **v3.13.0** (commit `dbd09b5`): Release workflow `52874539421`
+green; GitHub release, npm `pwnterm@3.13.0`, Homebrew formula and all platform
+binaries published. Official assets deployed to the server: linux-amd64
+sha256 `764d682a87465cc4390c3ba18275a4995e3310959c67d8dbdf5d07b2db1e04a6`,
+Web bundle sha256
+`66dea37fa97b6c16a046120ccbe94210473bb3d6e5accc62b85d69cb3f9330d7`;
+health reports `3.13.0` with the same TLS fingerprint and all three services
+active.
 
 ## Baseline evidence
 

@@ -120,6 +120,6 @@ previous unsandboxed behavior; `required` fails closed.
   nonce fence escaping, engine/service fencing, resume manifest restoration,
   shared budget ledger, Bash sandbox execution and a real Bash/curl egress
   canary (out-of-scope upstream hit count stays zero).
-- The self-hosted evaluation server runs the official `v3.12.0` release
-  (`sha256 ae3013fd3ef39dfda5746d3679585abce3055f28fb451bba4f398fe793651668`);
-  the official release is `v3.12.0`.
+- The self-hosted evaluation server runs the official `v3.13.0` release
+  (`sha256 764d682a87465cc4390c3ba18275a4995e3310959c67d8dbdf5d07b2db1e04a6`);
+  the official release is `v3.13.0`.
