@@ -120,8 +120,6 @@ previous unsandboxed behavior; `required` fails closed.
   nonce fence escaping, engine/service fencing, resume manifest restoration,
   shared budget ledger, Bash sandbox execution and a real Bash/curl egress
   canary (out-of-scope upstream hit count stays zero).
-- The latest official release is `v3.13.0`
-  (`sha256 764d682a87465cc4390c3ba18275a4995e3310959c67d8dbdf5d07b2db1e04a6`);
-  the self-hosted evaluation server currently runs the post-v3.13 tracefix
-  build from commit `71393bd` over the official v3.13.0 Web bundle until the
-  next tagged release.
+- The self-hosted evaluation server runs the official `v3.14.0` release
+  (`sha256 7c5a1d3a34433836e5e0f96b86a617a5f43aa27e85fc2cc7f8c33527deea45f0`);
+  the official release is `v3.14.0`.

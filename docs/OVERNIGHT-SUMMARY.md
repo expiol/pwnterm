@@ -111,17 +111,35 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
   - Raw trace/RunEvent artifacts remain outside git; see
     [TRACE-DRIVEN-HARNESS-FIXES.md](TRACE-DRIVEN-HARNESS-FIXES.md).
 
+### v3.14.0 release verification
+
+- `go test ./... -count=1`: passing; `go vet ./...`: clean;
+  `golangci-lint run ./cmd/... ./internal/...`: 0 issues.
+- Web UI: typecheck, **169** unit tests and production build passing.
+- `pwnterm-eval` non-live on the v3.14.0 binary: **29 passed, 3 deselected**.
+- Release workflow run `52986471766` (`v3.14.0`): success — test, race, lint and
+  Web gates, all platform binaries, GitHub release, npm `pwnterm@3.14.0` and
+  Homebrew formula.
+- Round-two trace verification (free gateway):
+  - Workspace fresh-session memory A/B (`run_64f80dcdeb53` vs
+    `run_d1e48594c4a1`): wall −62.6%, prompt tokens −48.3%, tool calls −39.2%,
+    ToolSearch/load 2→1 and 29→21 tools, Bash 19→2, 5 traffic detail reads;
+    recalled both prior candidates/facts/evidence and refined candidates.
+  - Cross-run memory continuation (`run_3c9dc91e6c61`): 3 turns, 0 new probes,
+    recalled candidate + evidence IDs; board binding fixed afterwards.
+  - itsms candidate `fnd_27122c2c8337` and workspace candidates
+    `fnd_64ff812cc9ba` / `fnd_f793a9bfa6cb` remain medium **candidates**
+    (operator verification pending).
+  - v3.14.0 read-only smoke `run_243afcc102fc`: 1 turn, 0 new probes, trace
+    effective-message/thinking/omission/tail fields populated.
+  - Raw artifacts remain outside git; see
+    [TRACE-DRIVEN-MEMORY-V3.14.md](TRACE-DRIVEN-MEMORY-V3.14.md).
+
 ## Current server state
 
-- Release `v3.13.0` published: GitHub release, cross-platform binaries, Web UI bundle,
-  npm package and Homebrew formula.
-- Round-two tracefix build currently deployed: commit `71393bd`, version `3.13.0`,
-  `sha256 1947cf847475e9ddeb0152286bdb15d458869204dc4a4056a5c3d4f4c60aaa29`;
-  Web bundle remains official v3.13.0
-  (`sha256 66dea37fa97b6c16a046120ccbe94210473bb3d6e5accc62b85d69cb3f9330d7`).
-  Official v3.13.0 linux-amd64 asset is
-  `sha256 764d682a87465cc4390c3ba18275a4995e3310959c67d8dbdf5d07b2db1e04a6`;
-  no v3.14.0 release has been tagged yet.
+- Release `v3.14.0` published: GitHub release, cross-platform binaries, Web UI bundle,
+  npm package and Homebrew formula; server runs the official linux-amd64 asset.
+- `pwnterm` binary: `3.14.0`, `sha256 7c5a1d3a34433836e5e0f96b86a617a5f43aa27e85fc2cc7f8c33527deea45f0`; Web bundle `3.14.0`, `sha256 26c8131a45d6b6c60f7f45eb45655774bfea59eabef7d4bbcf2fc1ee2c311764`.
 - `/remote` daemon listens on `*:8787` with the original TLS certificate fingerprint.
 - `pwnterm-daemon`, `pwnterm-safety-watchdog`, `pwnterm-artex-labnet`: active.
 - `/remote` sessions survive daemon restarts via a persisted cookie secret;
@@ -140,6 +158,9 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
   facts, last-run handoff), finding/evidence binding on the board, strong-match
   ToolSearch loading and prompt rotation/ledger hardening; see
   [TRACE-DRIVEN-MEMORY-V3.14.md](TRACE-DRIVEN-MEMORY-V3.14.md).
+- v3.14.0 adds effective-token estimation (thinking omitted from estimates),
+  effective/thinking/tail trace fields, bounded Situation Board output and
+  durable memory-note projection on top of the engagement-memory work.
 - SSH is key-only (`PasswordAuthentication no`, root `without-password`).
 - `safety.log`: no new alerts; no SRC queue is auto-started.
 

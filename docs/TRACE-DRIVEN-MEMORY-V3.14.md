@@ -1,9 +1,16 @@
 # Trace-Driven Memory & Prompt Hardening (post-v3.13.0)
 
 Second trace-driven pass, focused on memory/context management and prompt/tool
-discipline after v3.13.0. Code commit: `71393bd`. This pass is deployed as a
-local tracefix build; latest official published release remains **v3.13.0**
-until a further version bump is requested.
+discipline after v3.13.0. Feature commits: `71393bd` (engagement memory,
+strong ToolSearch, prompt rotation) and `3db4c63` (effective token estimate,
+board bounds, durable-note projection). **Released as v3.14.0** (commit
+`9caf210`): Release workflow `52986471766` green; GitHub release
+`v3.14.0` (published `2026-12-31T15:14:45Z`), npm `pwnterm@3.14.0`, Homebrew
+formula and all platform binaries published. Official assets:
+linux-amd64 `sha256 7c5a1d3a34433836e5e0f96b86a617a5f43aa27e85fc2cc7f8c33527deea45f0`,
+Web bundle `sha256 26c8131a45d6b6c60f7f45eb45655774bfea59eabef7d4bbcf2fc1ee2c311764`.
+Both are deployed on the server; health reports `3.14.0`, TLS fingerprint is
+unchanged and all three services are active.
 
 ## Real runs analysed
 
@@ -113,6 +120,26 @@ result from this attempt; the gateway stall is external to the harness.
 
 ## Verification
 
+### Additional v3.14.0 context hardening
+
+- Token estimation now sets `OmitThinking` when DeepSeek history reasoning is
+  stripped, so historical CoT is not counted in message estimates;
+  calibration keys get a `|no-history-thinking` suffix to avoid mixing modes.
+- Trace requests expose `thinking_chars`, `effective_message_chars`,
+  `history_reasoning_omitted` and `runtime_tail_chars`; the eval analyzer
+  reports them too.
+- Situations Board truncates oversized goal/scope/dead-end/finding lines and
+  caps total output at 6000 runes.
+- Engagement Memory projects active durable `memory_note` entries
+  (kind/importance/refs) as historical hints, not evidence.
+- Live v3.14.0 smoke (`run_243afcc102fc`, workspace same-session read-only
+  wrap-up): 1 turn, 21.7 s, zero new probes, final summary; trace records
+  `thinking_chars=54,125`, `effective_message_chars=105,094` vs
+  `message_chars=160,304`, `history_reasoning_omitted=true`,
+  `runtime_tail_chars=5,772`. The fresh engine's first request used scale 1
+  (estimated 38,820 vs provider 52,124) and calibrates on response; this is the
+  expected first-turn calibration behavior for a new engine/session.
+
 - `go test ./... -count=1`: pass (one pre-existing Bash background timeout test
   was flaky under load and passed on rerun/full rerun).
 - `go vet ./...`: clean; `golangci-lint run ./cmd/... ./internal/...`: 0 issues.
@@ -128,22 +155,15 @@ result from this attempt; the gateway stall is external to the harness.
 
 ## Remaining work
 
-- Context estimator still counts stripped thinking when estimating tokens;
-  `token_scale` drifts and new non-thinking content is underestimated. Exclude
-  non-replayed thinking from estimation when provider reasoning replay is off
-  and add effective-message/runtime-tail trace fields.
 - Durable cross-run handoff is currently derived at read time from the prior
   run's RunEvents; a dedicated compact `run_handoff` event/surface would make
   recovery cheaper and explicit after restart/compaction.
 - Exact-duplicate GET gate + prior-failure signal consumption; current repeat
   signal is advisory and cross-run coverage only.
-- Compact `memory_note`/operator preference projection and context-pressure
-  notices (70%/85%), plus compaction tests at the default 128k window.
+- Context-pressure notices (70%/85%) and compaction tests at the default 128k
+  window.
 - ToolSearch post-load usage accounting/unload hints; optional report/evidence
   tools currently load out of proportion to use.
-- Release packaging: round two has been committed and deployed as a local
-  tracefix build; no new version tag or GitHub/npm/Homebrew release has been
-  created yet.
 - The selfbi WAF A/B needs a rerun when the gateway is responsive; the repeat
   signal and mechanism-family rotation prompt have not yet been proven on a WAF
   target, only the memory/ToolSearch path was proven on workspace.
