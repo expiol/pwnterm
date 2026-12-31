@@ -43,6 +43,18 @@ func TestSkillPromptSectionsAutoLoadsSettingsForRemoteRuntime(t *testing.T) {
 	}
 }
 
+func TestSettingsSkillDoesNotAutoLoadForSSOProxyMentions(t *testing.T) {
+	t.Setenv("PWNTERM_HOME", t.TempDir())
+	combined := strings.Join(SkillPromptSections("继续 itsms 收尾验证：检查 SSO proxy、proxy.html 和 /douc SSO proxy 的 redirect；不要测试 javascript:"), "\n\n")
+	if strings.Contains(combined, "# Auto-loaded skill: pwnterm-settings") {
+		t.Fatalf("SSO proxy mention wrongly auto-loaded pwnterm-settings:\n%s", combined)
+	}
+	explicit := strings.Join(SkillPromptSections("请用 configure_runtime 设置 proxy profile 并 pin proxy"), "\n\n")
+	if !strings.Contains(explicit, "# Auto-loaded skill: pwnterm-settings") {
+		t.Fatalf("operator runtime proxy request should still auto-load pwnterm-settings:\n%s", explicit)
+	}
+}
+
 func TestSkillPromptSectionsUnmatchedStillProvidesCatalog(t *testing.T) {
 	t.Setenv("PWNTERM_HOME", t.TempDir())
 	combined := strings.Join(SkillPromptSections("explain the weather"), "\n\n")

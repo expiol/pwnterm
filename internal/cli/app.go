@@ -1062,6 +1062,9 @@ func (a *App) dynamicContextSections() []string {
 		proxyURL = a.egressGateway.HTTPProxyURL()
 	}
 	sections := []string{orchestrator.RenderBoardForPromptWithContext(context.Background(), a.platform.Store(), a.sessionManager, board, proxyURL)}
+	if coverage := a.coverageMemorySection(context.Background()); coverage != "" {
+		sections = append(sections, coverage)
+	}
 	if fleetRoster != "" {
 		sections = append(sections, fleetRoster)
 	}

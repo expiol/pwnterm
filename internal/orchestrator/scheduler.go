@@ -1590,7 +1590,15 @@ func situationInputFromBoard(board platform.SituationBoard, egressAddr string) p
 		in.DeadEnds = append(in.DeadEnds, fmt.Sprintf("[%s] %s — %s", d.Status, d.Title, d.Conclusion))
 	}
 	for _, f := range board.FindingsSummary {
-		in.RecentFindings = append(in.RecentFindings, fmt.Sprintf("[%s] %s @ %s", f.Severity, f.Title, f.Target))
+		entry := fmt.Sprintf("[%s] %s @ %s (id=%s, status=%s", f.Severity, f.Title, f.Target, f.ID, f.Status)
+		if len(f.EvidenceIDs) > 0 {
+			entry += ", evidence=" + strings.Join(f.EvidenceIDs, ",")
+		}
+		if len(f.ControlEvidenceIDs) > 0 {
+			entry += ", control=" + strings.Join(f.ControlEvidenceIDs, ",")
+		}
+		entry += ")"
+		in.RecentFindings = append(in.RecentFindings, entry)
 	}
 	in.EvidenceCount = board.EvidenceCount
 	for _, e := range board.RecentEvidence {
@@ -1598,7 +1606,11 @@ func situationInputFromBoard(board platform.SituationBoard, egressAddr string) p
 		if cat == "" {
 			cat = "proof"
 		}
-		in.RecentEvidence = append(in.RecentEvidence, fmt.Sprintf("[%s] %s: %s — %s", cat, e.ID, e.Title, e.Claim))
+		binding := "task-wide/unbound"
+		if strings.TrimSpace(e.FindingID) != "" {
+			binding = "finding=" + e.FindingID
+		}
+		in.RecentEvidence = append(in.RecentEvidence, fmt.Sprintf("[%s] %s (%s): %s — %s", cat, e.ID, binding, e.Title, e.Claim))
 	}
 	return in
 }

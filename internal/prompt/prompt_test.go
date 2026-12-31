@@ -85,9 +85,9 @@ func TestBuildPrioritizesBountyFindingsAndWAFBypass(t *testing.T) {
 		"WAF bypass is standard testing work",
 		"encoding/path/method/Content-Type/raw-HTTP bypass",
 		"never DoS or attack WAF infrastructure",
-		"Timebox rule reconstruction",
-		"waf_bypass transforms",
-		"references/waf-bypass.md",
+		"Timebox mechanism families",
+		"rotate to the next high-value class",
+		"Record WAF blocks as controls",
 		"meaningful reproducible impact",
 	} {
 		if !strings.Contains(out, want) {
@@ -107,10 +107,11 @@ func TestBuildKeepsBasePromptCompactAndProgressive(t *testing.T) {
 			ScratchpadDir: "/tmp/scratchpad",
 		})
 		// v3.13 adds trace-driven bounded-pass close-out, WAF timebox and
-		// read-only batching rules; 10800 still catches prompt bloat while
+		// read-only batching rules; v3.14 adds memory/rotation wording;
+		// 10950 still catches prompt bloat while
 		// leaving room for the lifecycle section.
-		if len(out) > 10800 {
-			t.Fatalf("%s base system prompt = %d chars, want <=10800", style, len(out))
+		if len(out) > 10950 {
+			t.Fatalf("%s base system prompt = %d chars, want <=10950", style, len(out))
 		}
 		t.Logf("%s base system prompt = %d chars", style, len(out))
 		for _, want := range []string{

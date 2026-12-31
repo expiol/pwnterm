@@ -28,7 +28,7 @@ const ToolSearchName = "ToolSearch"
 // budget asserted in bughunt_playbooks_test.go.
 const playbookToolSearchHint = ` For PwnTerm skill playbooks (bug-hunt: BOLA/IDOR, auth-boundary, SSRF, SQLi, XSS, upload/path, JWT, GraphQL, race, backup, LLM/prompt injection, AD Kerberos/ADCS, Linux privesc, Cloud/K8s IAM), search "skill" to load the Skill tool, then call it with the skill name.`
 
-const descToolSearch = `Load specialized deferred tools on demand before calling them (loaded schemas stay active for this session). Covers HTTP & protocol probes (http_request, raw_http_request, http_race_probe, request_mutator incl. built-in waf_bypass transforms, ws_probe, oast_allocate, oast_poll), authz/session/graph (upsert_identity, identity_session, traffic_search with traffic_id detail, traffic_replay_matrix, id_flow_graph, run_oracle, attack_paths), recon/audit/intel (js_recon, openapi_diff, code_route_recon, vuln_intel, ad_triage, cloud_audit, bin_triage, sync_recon), findings/evidence/sessions (report_finding, record_evidence, read_artifact_slice, session_open, session_send, manage_criteria, TaskGet, TaskList, TaskKill, EnterPlanMode), plus tool_catalog, tool_install, plugin_install and MCP tools.`
+const descToolSearch = `Load specialized deferred tools on demand before calling them (loaded schemas stay active for this session). Covers HTTP & protocol probes (http_request, raw_http_request, http_race_probe, request_mutator incl. built-in waf_bypass transforms, ws_probe, oast_allocate, oast_poll), authz/session/graph (upsert_identity, identity_session, traffic_search with traffic_id detail, traffic_replay_matrix, id_flow_graph, run_oracle, attack_paths, propose_hypothesis, update_hypothesis, list_hypotheses), recon/audit/intel (js_recon, openapi_diff, code_route_recon, vuln_intel, ad_triage, cloud_audit, bin_triage, sync_recon), findings/evidence/sessions (report_finding, record_evidence, record_fact, record_retest, list_findings, read_artifact_slice, session_open, session_send, manage_criteria, memory_note, record_graph_edge, TaskGet, TaskList, TaskKill, EnterPlanMode), plus tool_catalog, tool_install, plugin_install and MCP tools.`
 
 var defaultResidentTools = map[string]bool{
 	"Bash":                 true,
@@ -357,8 +357,31 @@ func (l *ToolLoader) SearchAndLoad(query string, maxResults int) ([]ToolSearchRe
 	sortScored(unloaded)
 	sortScored(loadedMatches)
 
-	results := make([]ToolSearchResult, 0, maxResults)
+	// Prefer strong matches (name/alias-driven) and do not pad the result list
+	// with weakly-related tools merely to reach max_results. This is the
+	// difference between loading the 4 tools the model named and loading 8
+	// tools because a few capability words also appear in unrelated schemas.
+	// If nothing is strong, keep the legacy weak-match fallback for
+	// natural-language queries such as "what did the workers do".
+	strongThreshold := 40
+	if len(terms) == 1 {
+		strongThreshold = 18
+	}
+	strongUnloaded := make([]scored, 0, len(unloaded))
+	weakUnloaded := make([]scored, 0, len(unloaded))
 	for _, item := range unloaded {
+		if item.score >= strongThreshold {
+			strongUnloaded = append(strongUnloaded, item)
+		} else {
+			weakUnloaded = append(weakUnloaded, item)
+		}
+	}
+	pool := strongUnloaded
+	if len(pool) == 0 {
+		pool = weakUnloaded
+	}
+	results := make([]ToolSearchResult, 0, maxResults)
+	for _, item := range pool {
 		if len(results) >= maxResults {
 			break
 		}

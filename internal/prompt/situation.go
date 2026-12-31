@@ -139,7 +139,7 @@ func RenderSituationBoard(in SituationInput) string {
 		}
 	}
 	if in.EvidenceCount > 0 {
-		fmt.Fprintf(&b, "- Recorded Proofs (%d):\n", in.EvidenceCount)
+		fmt.Fprintf(&b, "- Recorded Evidence (task-wide; per-finding bindings are on the finding lines): %d total\n", in.EvidenceCount)
 		for i, e := range in.RecentEvidence {
 			if i >= 4 {
 				break
