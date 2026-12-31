@@ -52,12 +52,12 @@ func RenderSituationBoard(in SituationInput) string {
 	if in.BoardStatus != "" {
 		taskHeader += fmt.Sprintf(" [%s]", in.BoardStatus)
 	}
-	fmt.Fprintf(&b, "- Issue: %s | Goal: %s\n", taskHeader, in.Goal)
+	fmt.Fprintf(&b, "- Issue: %s | Goal: %s\n", taskHeader, truncateSituationLine(in.Goal, 500))
 	if len(in.IncludeScope) > 0 {
-		fmt.Fprintf(&b, "- Authorized Include Scope: %s\n", strings.Join(in.IncludeScope, ", "))
+		fmt.Fprintf(&b, "- Authorized Include Scope: %s\n", truncateSituationLine(strings.Join(in.IncludeScope, ", "), 400))
 	}
 	if len(in.ExcludeScope) > 0 {
-		fmt.Fprintf(&b, "- STRICT OUT-OF-SCOPE (Excluded): %s\n", strings.Join(in.ExcludeScope, ", "))
+		fmt.Fprintf(&b, "- STRICT OUT-OF-SCOPE (Excluded): %s\n", truncateSituationLine(strings.Join(in.ExcludeScope, ", "), 400))
 	}
 	if in.EgressProxy != "" {
 		fmt.Fprintf(&b, "- Enforcing Egress Gateway: %s (subprocess HTTP/SOCKS traffic is scope-checked; only plain-HTTP proxy exchanges and native HTTP tools are recorded in traffic — HTTPS CONNECT/SOCKS tunnels are not captured)\n", in.EgressProxy)
@@ -129,13 +129,13 @@ func RenderSituationBoard(in SituationInput) string {
 	if len(in.DeadEnds) > 0 {
 		b.WriteString("- Falsified / Stalled Dead-Ends (DO NOT repeat these checks):\n")
 		for _, d := range in.DeadEnds {
-			fmt.Fprintf(&b, "  * %s\n", d)
+			fmt.Fprintf(&b, "  * %s\n", truncateSituationLine(d, 240))
 		}
 	}
 	if len(in.RecentFindings) > 0 {
 		b.WriteString("- Recorded Findings:\n")
 		for _, f := range in.RecentFindings {
-			fmt.Fprintf(&b, "  * %s\n", f)
+			fmt.Fprintf(&b, "  * %s\n", truncateSituationLine(f, 260))
 		}
 	}
 	if in.EvidenceCount > 0 {
@@ -147,7 +147,26 @@ func RenderSituationBoard(in SituationInput) string {
 			fmt.Fprintf(&b, "  * %s\n", truncateSituationLine(e, 200))
 		}
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return capSituationBoard(strings.TrimRight(b.String(), "\n"), 6000)
+}
+
+// capSituationBoard bounds the tail-context footprint even when scope/goal or
+// many long finding/dead-end lines are unusually large. Important entries are
+// truncated individually above; this final ceiling is a safety net.
+func capSituationBoard(text string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return text
+	}
+	runes := []rune(text)
+	if len(runes) <= maxRunes {
+		return text
+	}
+	const note = "… (board truncated; use list/board tools for full state)"
+	keep := maxRunes - len([]rune(note)) - 1
+	if keep < 0 {
+		keep = 0
+	}
+	return string(runes[:keep]) + "\n" + note
 }
 
 func truncateSituationLine(s string, maxRunes int) string {

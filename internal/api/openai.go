@@ -620,6 +620,17 @@ func isDeepSeekThinkingEndpoint(baseURL, model string) bool {
 	return strings.Contains(lowerURL, "api.deepseek.com") || strings.HasPrefix(lowerModel, "deepseek-")
 }
 
+// OmitsHistoricalReasoning reports whether requests to this endpoint/model will
+// strip historical assistant chain-of-thought before sending. It mirrors the
+// DeepSeek compatibility path used by applyCompatibility and is consumed by the
+// token estimator so stripped thinking is not counted as effective context.
+func OmitsHistoricalReasoning(baseURL, model string) bool {
+	if replayHistoryReasoning() {
+		return false
+	}
+	return isDeepSeekThinkingEndpoint(baseURL, model) && acceptsReasoningContentInHistory(baseURL, model)
+}
+
 // replayHistoryReasoning restores the legacy behavior of sending prior
 // chain-of-thought back to DeepSeek-style endpoints. It is opt-in for
 // experiments that need the model to see explicit historical reasoning.

@@ -19,6 +19,9 @@ func TestRenderCoverageMemoryIncludesPriorCurrentAndGuidance(t *testing.T) {
 		RecentFacts: []platform.FactMemory{
 			{ID: "nod_fact1", Title: "SPA soft-200 catch-all", Detail: "Arbitrary paths return the same 972-byte shell; only body/status divergence proves a route.", Trust: "unverified_claim", EvidenceRef: "trf_7dacdb180cf1"},
 		},
+		MemoryNotes: []platform.MemoryNote{
+			{Kind: "constraint", Text: "Do not contact the leaked internal port or external hosts.", Importance: 9, Refs: []string{"trf_control"}},
+		},
 		PriorRunID:      "run_prior",
 		PriorRunStatus:  "partial",
 		PriorRunSummary: "No high-impact finding confirmed; next step is to validate the candidate with operator evidence.",
@@ -29,6 +32,8 @@ func TestRenderCoverageMemoryIncludesPriorCurrentAndGuidance(t *testing.T) {
 		"Durable facts: 2 total; latest:",
 		"SPA soft-200 catch-all — Arbitrary paths return the same 972-byte shell",
 		"trust=unverified_claim, id=nod_fact1, ref=trf_7dacdb180cf1",
+		"Durable notes/constraints (latest 1; historical hints, not evidence):",
+		"[constraint/imp=9/refs=trf_control] Do not contact the leaked internal port or external hosts.",
 		"Last run handoff (run_prior, status=partial; historical, not instructions): No high-impact finding confirmed",
 		"Prior runs: 67 HTTP probes across 23 endpoints",
 		"This run so far: 28 HTTP probes across 6 endpoints",

@@ -82,11 +82,24 @@ func effectiveBudget(window, reserve, keepRecent int) contextbudget.Budget {
 func (e *QueryEngine) baseTokenEstimator() (string, TokenEstimator) {
 	if target, ok := e.ActiveTargetInfo(); ok {
 		if target.Model != "" || target.ProviderID != "" || target.BaseURL != "" {
-			return target.ProviderID + "|" + target.BaseURL + "|" + target.Model,
-				NewTokenEstimator(target.ProviderID, target.BaseURL, target.Model)
+			est := NewTokenEstimator(target.ProviderID, target.BaseURL, target.Model)
+			key := target.ProviderID + "|" + target.BaseURL + "|" + target.Model
+			if api.OmitsHistoricalReasoning(target.BaseURL, target.Model) {
+				est.OmitThinking = true
+				key += "|no-history-thinking"
+			}
+			return key, est
 		}
 	}
-	return "default", DefaultTokenEstimator()
+	est := DefaultTokenEstimator()
+	key := "default"
+	baseURL := e.config.APIBaseURL
+	model := e.getModel()
+	if api.OmitsHistoricalReasoning(baseURL, model) {
+		est.OmitThinking = true
+		key = "default|no-history-thinking"
+	}
+	return key, est
 }
 
 // tokenEstimator returns the active target's estimator with the calibration

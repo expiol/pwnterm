@@ -46,6 +46,7 @@ type CoverageMemory struct {
 	CurrentTop       []ProbeEndpoint `json:"currentTop,omitempty"`
 	FactCount        int             `json:"factCount"`
 	RecentFacts      []FactMemory    `json:"recentFacts,omitempty"`
+	MemoryNotes      []MemoryNote    `json:"memoryNotes,omitempty"`
 	PriorRunID       string          `json:"priorRunId,omitempty"`
 	PriorRunStatus   string          `json:"priorRunStatus,omitempty"`
 	PriorRunSummary  string          `json:"priorRunSummary,omitempty"`
@@ -162,6 +163,9 @@ func (s *Store) BuildCoverageMemory(ctx context.Context, taskID, currentRunID st
 		out.PriorRunID = runID
 		out.PriorRunStatus = status
 		out.PriorRunSummary = summary
+	}
+	if notes, nerr := s.ListActiveMemoryNotes(ctx, taskID, "all", time.Now().UTC(), 3); nerr == nil {
+		out.MemoryNotes = notes
 	}
 	return out, nil
 }

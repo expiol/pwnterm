@@ -37,7 +37,7 @@ func (a *App) coverageMemorySection(ctx context.Context) string {
 }
 
 func renderCoverageMemory(mem platform.CoverageMemory, maxChars int) string {
-	if mem.PriorTotal == 0 && mem.CurrentTotal == 0 && mem.FactCount == 0 && mem.PriorRunID == "" && mem.PriorRunSummary == "" {
+	if mem.PriorTotal == 0 && mem.CurrentTotal == 0 && mem.FactCount == 0 && len(mem.MemoryNotes) == 0 && mem.PriorRunID == "" && mem.PriorRunSummary == "" {
 		return ""
 	}
 	if maxChars <= 0 {
@@ -67,6 +67,12 @@ func renderCoverageMemory(mem platform.CoverageMemory, maxChars int) string {
 		body = append(body, fmt.Sprintf("- Durable facts: %d total; latest:", mem.FactCount))
 		for _, fact := range mem.RecentFacts {
 			body = append(body, "  - "+formatFactMemory(fact))
+		}
+	}
+	if len(mem.MemoryNotes) > 0 {
+		body = append(body, fmt.Sprintf("- Durable notes/constraints (latest %d; historical hints, not evidence):", len(mem.MemoryNotes)))
+		for _, note := range mem.MemoryNotes {
+			body = append(body, "  - "+formatMemoryNote(note))
 		}
 	}
 	if mem.PriorTotal > 0 {
@@ -192,6 +198,21 @@ func formatFactMemory(fact platform.FactMemory) string {
 		text += " (" + strings.Join(meta, ", ") + ")"
 	}
 	return text
+}
+
+func formatMemoryNote(note platform.MemoryNote) string {
+	text := truncateMemoryRunes(note.Text, 220)
+	head := strings.TrimSpace(note.Kind)
+	if head == "" {
+		head = "note"
+	}
+	if note.Importance > 0 {
+		head += fmt.Sprintf("/imp=%d", note.Importance)
+	}
+	if len(note.Refs) > 0 {
+		head += "/refs=" + strings.Join(note.Refs, ",")
+	}
+	return "[" + head + "] " + text
 }
 
 func truncateMemoryRunes(value string, max int) string {

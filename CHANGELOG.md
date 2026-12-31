@@ -6,11 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
-## [Unreleased]
+## [3.14.0] - 2026-12-31
 
 ### Added
 
 - Engagement Memory tail section: prior/current-run HTTP probe ledger (method+host+path counts, status mix, latest traffic ID, repeat signal), durable NodeFact projection, and last-run final-summary handoff extracted from durable `assistant_message` events.
+- Engagement Memory now also projects active durable memory notes/constraints (kind, importance, refs) as historical hints, not evidence.
 - Situation Board findings now carry finding IDs, status and bound/control evidence IDs; evidence lines identify `finding=...` vs `task-wide/unbound`.
 - New tests for coverage memory, handoff/facts projection, board evidence binding, strong-match ToolSearch and settings skill trigger false positives.
 
@@ -19,6 +20,9 @@ Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https:/
 - ToolSearch loads only strong name/alias matches instead of padding `max_results` with weakly related tools (legacy fallback retained when no strong match exists); catalog names hypothesis, fact and finding tools explicitly.
 - Prompt: one initial 4–6-tool ToolSearch with default max_results; WAF rotation by mechanism-family outcomes (no request_mutator/Skill-reference advertising that had zero calls); depth-over-coverage clarified for consistently blocked endpoints; World Graph/record_fact/record_evidence are the durable ledger while TodoWrite is scheduling-only; hypothesis wording is conditional on loaded tools.
 - `pwnterm-settings` no longer auto-loads for bare "proxy" mentions in SSO/web-assessment prompts; explicit proxy/runtime phrases still trigger it.
+- Token estimation excludes historical assistant thinking when the provider strips it (DeepSeek history-reasoning omission), so `token_scale`, trailing message estimates and compaction/context decisions use effective prompt content; calibration keys distinguish the mode.
+- Trace requests now expose `thinking_chars`, `effective_message_chars`, `history_reasoning_omitted` and `runtime_tail_chars` for context/cache attribution.
+- Situation Board caps total output (6000 runes) and truncates oversized goal/scope/dead-end/finding lines.
 
 ### Fixed
 

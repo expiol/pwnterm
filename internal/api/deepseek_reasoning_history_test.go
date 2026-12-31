@@ -64,3 +64,16 @@ func TestDeepSeekHistoryOmitsReplayReasoningByDefault(t *testing.T) {
 		t.Fatalf("historical tool call was lost: %s", raw)
 	}
 }
+
+func TestOmitsHistoricalReasoningHelper(t *testing.T) {
+	if !api.OmitsHistoricalReasoning("https://gateway.example/v1", "deepseek-flash") {
+		t.Fatal("deepseek-flash should omit historical reasoning by default")
+	}
+	if api.OmitsHistoricalReasoning("https://api.openai.com/v1", "gpt-5") {
+		t.Fatal("OpenAI gpt-5 should not use DeepSeek reasoning history semantics")
+	}
+	t.Setenv("PWNTERM_REPLAY_HISTORY_REASONING", "1")
+	if api.OmitsHistoricalReasoning("https://gateway.example/v1", "deepseek-flash") {
+		t.Fatal("replay env should disable omission")
+	}
+}

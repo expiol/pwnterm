@@ -269,3 +269,13 @@ func TestSituationBoardEgressRecordingSemantics(t *testing.T) {
 		}
 	}
 }
+
+func TestSituationBoardCapsOversizedOutput(t *testing.T) {
+	out := capSituationBoard(strings.Repeat("board-line\n", 1000), 6000)
+	if got := len([]rune(out)); got > 6000 {
+		t.Fatalf("situation board length = %d runes, want <= 6000", got)
+	}
+	if !strings.Contains(out, "board truncated; use list/board tools for full state") {
+		t.Fatalf("oversized board missing truncation notice:\n%s", out[:min(len(out), 400)])
+	}
+}

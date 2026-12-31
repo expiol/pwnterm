@@ -944,9 +944,11 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		traceStart := time.Now()
 		traceCtx := e.buildTraceContext(turnCount+1, false)
 		reqTrace := traceRequest(req, systemPrompt, e.config.Streaming, traceTokenInfo{
-			Estimate:            requestEstimate,
-			ContextWindowTokens: requestBudget.Window,
-			ContextLimitTokens:  requestBudget.Limit,
+			Estimate:                requestEstimate,
+			ContextWindowTokens:     requestBudget.Window,
+			ContextLimitTokens:      requestBudget.Limit,
+			RuntimeTailChars:        len(contextText),
+			HistoryReasoningOmitted: requestEstimator.OmitThinking,
 		}, traceCtx)
 		e.emitTrace(reqTrace)
 		turnResult, stats, err := e.runModelTurnWithResilience(ctx, req, output)
@@ -1287,16 +1289,18 @@ func (e *QueryEngine) concludeOnMaxTurns(ctx context.Context, turnCount int, out
 		Role:    "user",
 		Content: mustMarshalJSON([]api.ContentBlock{{Type: "text", Text: contextText}}),
 	})
-	requestEstimate := e.tokenEstimator().EstimateRequest(systemPrompt, nil, estimateMessages)
+	requestEstimator := e.tokenEstimator()
+	requestEstimate := requestEstimator.EstimateRequest(systemPrompt, nil, estimateMessages)
 	requestBudget := e.budget()
 
 	e.setCurrentTurnIndex(turnCount + 1)
 	traceStart := time.Now()
 	traceCtx := e.buildTraceContext(turnCount+1, true)
 	reqTrace := traceRequest(req, systemPrompt, e.config.Streaming, traceTokenInfo{
-		Estimate:            requestEstimate,
-		ContextWindowTokens: requestBudget.Window,
-		ContextLimitTokens:  requestBudget.Limit,
+		Estimate:                requestEstimate,
+		ContextWindowTokens:     requestBudget.Window,
+		ContextLimitTokens:      requestBudget.Limit,
+		HistoryReasoningOmitted: requestEstimator.OmitThinking,
 	}, traceCtx)
 	e.emitTrace(reqTrace)
 	turnResult, stats, err := e.runModelTurnWithResilience(ctx, req, output)

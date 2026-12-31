@@ -74,19 +74,23 @@ type TraceEvent struct {
 	PromptHash      string `json:"prompt_hash,omitempty"`
 	CompactionCount int    `json:"compaction_count,omitempty"`
 
-	Model           string   `json:"model,omitempty"`
-	RequestedModel  string   `json:"requested_model,omitempty"`
-	RespondingModel string   `json:"responding_model,omitempty"`
-	Stream          bool     `json:"stream,omitempty"`
-	SystemChars     int      `json:"system_chars,omitempty"`
-	SystemSHA256    string   `json:"system_sha256,omitempty"`
-	ToolCount       int      `json:"tool_count,omitempty"`
-	ToolNames       []string `json:"tool_names,omitempty"`
-	ToolSchemaBytes int      `json:"tool_schema_bytes,omitempty"`
-	ToolsSHA256     string   `json:"tools_sha256,omitempty"`
-	MessageCount    int      `json:"message_count,omitempty"`
-	MessageChars    int      `json:"message_chars,omitempty"`
-	PrefixSHA256    string   `json:"prefix_sha256,omitempty"`
+	Model                   string   `json:"model,omitempty"`
+	RequestedModel          string   `json:"requested_model,omitempty"`
+	RespondingModel         string   `json:"responding_model,omitempty"`
+	Stream                  bool     `json:"stream,omitempty"`
+	SystemChars             int      `json:"system_chars,omitempty"`
+	SystemSHA256            string   `json:"system_sha256,omitempty"`
+	ToolCount               int      `json:"tool_count,omitempty"`
+	ToolNames               []string `json:"tool_names,omitempty"`
+	ToolSchemaBytes         int      `json:"tool_schema_bytes,omitempty"`
+	ToolsSHA256             string   `json:"tools_sha256,omitempty"`
+	MessageCount            int      `json:"message_count,omitempty"`
+	MessageChars            int      `json:"message_chars,omitempty"`
+	ThinkingChars           int      `json:"thinking_chars,omitempty"`
+	EffectiveMessageChars   int      `json:"effective_message_chars,omitempty"`
+	HistoryReasoningOmitted bool     `json:"history_reasoning_omitted,omitempty"`
+	RuntimeTailChars        int      `json:"runtime_tail_chars,omitempty"`
+	PrefixSHA256            string   `json:"prefix_sha256,omitempty"`
 	// MessagePrefixSHA256 hashes the first up to four messages. It stays stable
 	// across append-only tool loops but changes when compaction or a history
 	// rewrite replaces the conversation prefix.
@@ -127,9 +131,11 @@ type TraceEvent struct {
 }
 
 type traceTokenInfo struct {
-	Estimate            RequestTokenEstimate
-	ContextWindowTokens int
-	ContextLimitTokens  int
+	Estimate                RequestTokenEstimate
+	ContextWindowTokens     int
+	ContextLimitTokens      int
+	RuntimeTailChars        int
+	HistoryReasoningOmitted bool
 }
 
 func applyTraceContext(ev *TraceEvent, tc TraceContext) {
@@ -157,26 +163,35 @@ func applyTraceContext(ev *TraceEvent, tc TraceContext) {
 func traceRequest(req api.MessageRequest, systemPrompt string, streaming bool, tokens traceTokenInfo, tc ...TraceContext) TraceEvent {
 	toolJSON, _ := json.Marshal(req.Tools)
 	msgJSON, _ := json.Marshal(req.Messages)
+	thinkingChars, effectiveChars := traceMessageChars(req.Messages)
+	effectiveMessageChars := len(msgJSON)
+	if tokens.HistoryReasoningOmitted && effectiveChars > 0 {
+		effectiveMessageChars = effectiveChars
+	}
 	names := make([]string, 0, len(req.Tools))
 	for _, tool := range req.Tools {
 		names = append(names, tool.Name)
 	}
 	ev := TraceEvent{
-		Phase:               "request",
-		Time:                time.Now().UnixMilli(),
-		SchemaVersion:       2,
-		Model:               req.Model,
-		RequestedModel:      req.Model,
-		Stream:              streaming,
-		SystemChars:         len(systemPrompt),
-		SystemSHA256:        shortSHA256([]byte(systemPrompt)),
-		ToolCount:           len(req.Tools),
-		ToolNames:           names,
-		ToolSchemaBytes:     len(toolJSON),
-		ToolsSHA256:         shortSHA256(toolJSON),
-		MessageCount:        len(req.Messages),
-		MessageChars:        len(msgJSON),
-		MessagePrefixSHA256: messagePrefixSHA256(req.Messages),
+		Phase:                   "request",
+		Time:                    time.Now().UnixMilli(),
+		SchemaVersion:           2,
+		Model:                   req.Model,
+		RequestedModel:          req.Model,
+		Stream:                  streaming,
+		SystemChars:             len(systemPrompt),
+		SystemSHA256:            shortSHA256([]byte(systemPrompt)),
+		ToolCount:               len(req.Tools),
+		ToolNames:               names,
+		ToolSchemaBytes:         len(toolJSON),
+		ToolsSHA256:             shortSHA256(toolJSON),
+		MessageCount:            len(req.Messages),
+		MessageChars:            len(msgJSON),
+		ThinkingChars:           thinkingChars,
+		EffectiveMessageChars:   effectiveMessageChars,
+		HistoryReasoningOmitted: tokens.HistoryReasoningOmitted,
+		RuntimeTailChars:        tokens.RuntimeTailChars,
+		MessagePrefixSHA256:     messagePrefixSHA256(req.Messages),
 
 		SystemTokens:          tokens.Estimate.SystemTokens,
 		ToolTokens:            tokens.Estimate.ToolTokens,
@@ -192,6 +207,36 @@ func traceRequest(req api.MessageRequest, systemPrompt string, streaming bool, t
 		applyTraceContext(&ev, tc[0])
 	}
 	return ev
+}
+
+// traceMessageChars counts historical thinking bytes and, when thinking blocks
+// exist, returns the JSON size of messages with thinking removed so traces can
+// distinguish durable surface size from effective prompt content.
+func traceMessageChars(messages []api.Message) (thinkingChars, withoutThinkingChars int) {
+	changed := false
+	filtered := make([]api.Message, 0, len(messages))
+	for _, msg := range messages {
+		blocks := make([]api.ContentBlock, 0, len(msg.Content))
+		for _, block := range msg.Content {
+			if block.Type == "thinking" || block.Type == "redacted_thinking" {
+				thinkingChars += len(block.Thinking)
+				changed = true
+				continue
+			}
+			blocks = append(blocks, block)
+		}
+		copied := msg
+		copied.Content = blocks
+		filtered = append(filtered, copied)
+	}
+	if !changed {
+		return 0, 0
+	}
+	raw, err := json.Marshal(filtered)
+	if err != nil {
+		return thinkingChars, 0
+	}
+	return thinkingChars, len(raw)
 }
 
 func traceResponse(req api.MessageRequest, resp *api.MessageResponse, duration time.Duration, callErr error, tc ...TraceContext) TraceEvent {

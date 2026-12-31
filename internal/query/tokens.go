@@ -24,6 +24,11 @@ type TokenEstimator struct {
 	// usage for the active model (actual prompt tokens / estimated prompt
 	// tokens). 0 or 1 means uncalibrated.
 	Scale float64
+	// OmitThinking excludes historical assistant thinking blocks from message
+	// estimates. The DeepSeek compatibility path strips them from the wire
+	// payload, so counting them would distort token_scale and compact too early
+	// (or underestimate newly appended tool results after calibration).
+	OmitThinking bool
 }
 
 // DefaultTokenEstimator returns the conservative fallback estimator.
@@ -158,6 +163,9 @@ func (te TokenEstimator) estimateMessageUnscaled(msg types.Message) int {
 func (te TokenEstimator) estimateContentBlock(block map[string]any) int {
 	total := te.blockOverhead()
 	blockType, _ := block["type"].(string)
+	if te.OmitThinking && (blockType == "thinking" || blockType == "redacted_thinking") {
+		return 0
+	}
 	if text, ok := block["text"].(string); ok {
 		total += te.estimateTextUnscaled(text)
 	}
