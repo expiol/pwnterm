@@ -194,6 +194,8 @@ runs; summing every run would double count.
 
 ## Deployment
 
-The self-hosted evaluation server runs the official `v3.13.0` release
+The latest official release is `v3.13.0`
 (`sha256 764d682a87465cc4390c3ba18275a4995e3310959c67d8dbdf5d07b2db1e04a6`);
-the official release is `v3.13.0`.
+the self-hosted evaluation server currently runs the post-v3.13 tracefix build
+from commit `71393bd` over the official v3.13.0 Web bundle until the next
+tagged release.

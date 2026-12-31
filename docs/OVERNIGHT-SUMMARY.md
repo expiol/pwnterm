@@ -114,8 +114,14 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
 ## Current server state
 
 - Release `v3.13.0` published: GitHub release, cross-platform binaries, Web UI bundle,
-  npm package and Homebrew formula; server runs the official linux-amd64 asset.
-- `pwnterm` binary: `3.13.0`, `sha256 764d682a87465cc4390c3ba18275a4995e3310959c67d8dbdf5d07b2db1e04a6`; Web bundle `3.13.0`, `sha256 66dea37fa97b6c16a046120ccbe94210473bb3d6e5accc62b85d69cb3f9330d7`.
+  npm package and Homebrew formula.
+- Round-two tracefix build currently deployed: commit `71393bd`, version `3.13.0`,
+  `sha256 1947cf847475e9ddeb0152286bdb15d458869204dc4a4056a5c3d4f4c60aaa29`;
+  Web bundle remains official v3.13.0
+  (`sha256 66dea37fa97b6c16a046120ccbe94210473bb3d6e5accc62b85d69cb3f9330d7`).
+  Official v3.13.0 linux-amd64 asset is
+  `sha256 764d682a87465cc4390c3ba18275a4995e3310959c67d8dbdf5d07b2db1e04a6`;
+  no v3.14.0 release has been tagged yet.
 - `/remote` daemon listens on `*:8787` with the original TLS certificate fingerprint.
 - `pwnterm-daemon`, `pwnterm-safety-watchdog`, `pwnterm-artex-labnet`: active.
 - `/remote` sessions survive daemon restarts via a persisted cookie secret;
@@ -130,6 +136,10 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
   historical-reasoning omission, bounded-pass close-out/WAF timebox and
   trace-driven prompt/harness hardening; see
   [TRACE-DRIVEN-HARNESS-FIXES.md](TRACE-DRIVEN-HARNESS-FIXES.md).
+- Round-two tracefix adds Engagement Memory (cross-run probe coverage, durable
+  facts, last-run handoff), finding/evidence binding on the board, strong-match
+  ToolSearch loading and prompt rotation/ledger hardening; see
+  [TRACE-DRIVEN-MEMORY-V3.14.md](TRACE-DRIVEN-MEMORY-V3.14.md).
 - SSH is key-only (`PasswordAuthentication no`, root `without-password`).
 - `safety.log`: no new alerts; no SRC queue is auto-started.
 
