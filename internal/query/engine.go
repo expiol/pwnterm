@@ -899,6 +899,9 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		if stepNotice := stepBudgetNotice(turnCount, maxTurns); stepNotice != "" {
 			tailNotices = append(tailNotices, stepNotice)
 		}
+		if clockNotice := runClockNotice(e.elapsedSinceStart()); clockNotice != "" {
+			tailNotices = append(tailNotices, clockNotice)
+		}
 		contextText := strings.Join(tailNotices, "\n\n")
 		req := api.MessageRequest{
 			Model:     model,
@@ -1223,6 +1226,18 @@ func stepBudgetNotice(turnCount, maxTurns int) string {
 		remaining = 1
 	}
 	return fmt.Sprintf("[STEP BUDGET: %d turn(s) remaining — consolidate conclusions and IDs]", remaining)
+}
+
+// runClockNotice gives the model a visible elapsed-time signal without imposing
+// a hidden turn/token cap. Long SRC passes can hit an external timeout before a
+// final summary when the model cannot estimate wall-clock progress.
+func runClockNotice(elapsed time.Duration) string {
+	if elapsed < 5*time.Minute {
+		return ""
+	}
+	totalMinutes := int(elapsed / time.Minute)
+	seconds := int((elapsed % time.Minute) / time.Second)
+	return fmt.Sprintf("[RUN CLOCK: %dm%02ds elapsed — no harness deadline or turn cap is imposed; honor any operator-stated time box, avoid draining prior traffic histories, and close out concisely once the highest-value surfaces are covered.]", totalMinutes, seconds)
 }
 
 func (e *QueryEngine) concludeOnMaxTurns(ctx context.Context, turnCount int, output chan<- any) bool {

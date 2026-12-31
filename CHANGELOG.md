@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.15.0] - 2026-12-31
+
+### Added
+
+- Visible run clock tail notice after five minutes (`[RUN CLOCK: XmYYs elapsed ...]`): no harness deadline or turn cap is added; the model gets wall-clock awareness so it can honor an operator-stated pass window and deliver a summary before an external timeout.
+
+### Changed
+
+- Engagement Memory guidance now warns not to drain every prior traffic record: open `traffic_search(traffic_id=...)` only for finding/evidence-linked IDs or a specific unresolved lead, and start new probes earlier.
+
+### Verification
+
+- Live v3.14.0 trace verification: workspace PWN-23 fresh session `run_e28080800d27` (13 requests, 13.1 min) recorded 9 new JS-derived endpoints, 9/9 HTTP probes new except one control, recalled both prior candidates/facts, refined the Feishu signature reproducibility, and delivered a final summary; it made 16 prior `traffic_search` reads, motivating the guidance above.
+- Selfbi PWN-40 `run_d8cd05aa0876` pivoted away from the old `/decision/file`/`ReportServer` WAF loop to new login/websocket/deployment surfaces (2 new HTTP probes, 11 local Bash analysis calls); the run was interrupted at the 15-minute external limit after a single 419-second gateway latency spike, with no final summary — motivating the visible run clock.
+- Existing v3.14.0 smoke `run_243afcc102fc` validated effective-message/thinking/omission/tail trace fields and one-turn zero-probe wrap-up.
+
 ## [3.14.0] - 2026-12-31
 
 ### Added

@@ -44,7 +44,7 @@ func renderCoverageMemory(mem platform.CoverageMemory, maxChars int) string {
 		maxChars = coverageMemoryMaxChars
 	}
 	const header = "# Engagement Memory (traffic ledger + durable facts; memory, not a stop signal)"
-	const guidance = "- Prior results are memory, not a stop signal: treat them as already tested unless you state new mechanics or changed state; reread captured bodies with traffic_search(traffic_id=...) instead of repeating identical probes; pivot when one endpoint keeps repeating."
+	const guidance = "- Prior results are memory, not a stop signal: treat them as already tested unless you state new mechanics or changed state; do not drain every prior traffic record — open traffic_search(traffic_id=...) only for finding/evidence-linked IDs or a specific unresolved lead; start new probes early; pivot when one endpoint keeps repeating."
 	var body []string
 	if mem.PriorRunID != "" || strings.TrimSpace(mem.PriorRunSummary) != "" {
 		summary := truncateMemoryRunes(mem.PriorRunSummary, 700)

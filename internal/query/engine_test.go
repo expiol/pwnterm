@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/expiol/pwnterm/internal/api"
 	"github.com/expiol/pwnterm/internal/constants"
@@ -522,6 +523,18 @@ func TestQueryEngineStopsMaxTokensRecoveryAfterLimit(t *testing.T) {
 	// 1 turn + 2 recoveries, then the third max_tokens exits normally.
 	if caller.calls != 3 {
 		t.Fatalf("model calls = %d, want 3", caller.calls)
+	}
+}
+
+func TestRunClockNoticeIsVisibleButNotAHiddenCap(t *testing.T) {
+	if got := runClockNotice(4 * time.Minute); got != "" {
+		t.Fatalf("run clock should stay quiet before 5 minutes, got %q", got)
+	}
+	got := runClockNotice(12*time.Minute + 34*time.Second)
+	for _, want := range []string{"12m34s", "no harness deadline", "honor any operator-stated time box", "avoid draining prior traffic histories"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("run clock missing %q: %q", want, got)
+		}
 	}
 }
 
