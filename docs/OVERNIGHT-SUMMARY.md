@@ -242,11 +242,65 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
 - Details/remaining work:
   [CONTENT-FILTER-CLOSE-OUT-V3.17.md](CONTENT-FILTER-CLOSE-OUT-V3.17.md).
 
+### v3.18.0 release verification
+
+- Feature commit `7aebf26`; release commit/tag `411fc38` (`v3.18.0`).
+- Release workflow `53160278577`: **success** — version resolve, Test, Race,
+  Lint, Web UI gates, all five platform binaries, GitHub release, npm and
+  Homebrew formula. GitHub release published `2027-01-01T15:52:57Z`; npm
+  `pwnterm@3.18.0` published `2027-01-01T15:57:14Z` (`latest`); Homebrew
+  formula `3.18.0`; official checksums verified: `pwnterm-linux-amd64`
+  `b27985b05dccc8eb0bc0a756950825fa90b55bb05e421a39174b292b22c97883`,
+  `pwnterm-web-ui.tar.gz`
+  `e33220be30fdc409bec2f19a2b9330f7b38cdf0c5e485d3a8de4ac04381d5a08`.
+- Local gates: `go test ./... -count=1` all packages (incl. `cmd/pwnterm` E2E)
+  pass; core package race tests pass; `go vet` clean; `golangci-lint` 0 issues;
+  Web typecheck/169 tests/build pass; `pwnterm-eval` non-live **29 passed,
+  3 deselected** on a local v3.18.0 binary.
+- Server deployment: pre-deploy DB backup
+  `/root/.pwnterm/backups/platform-pre-v3.18.0-20270101-165413.db` and binary
+  backup `pwnterm-v3.17.0-official-7ba41e7b2f76`; official binary installed,
+  Web bundle unpacked to `/root/.pwnterm/web/3.18.0` with matching
+  `bundle-meta.json`; daemon restarted. Health:
+  `version=3.18.0`, `webBundleVersion=3.18.0`,
+  `webBundleSha256=e33220be…d5a08`, TLS fingerprint unchanged; daemon,
+  safety-watchdog and artex-labnet active.
+- Live dev itsms (`v3.18.0-dev`; env header/idle 90 s, stream total 120 s,
+  agent retries 2): result `success` in 249.3 s, 9 turns, 10 LLM all ok/no
+  retry, 10 HTTP probes, 369,618 input / 197,760 cache / 10,391 output,
+  ¥0.2174, medium candidate + proof/control evidence + 2 facts + 3,439-char
+  summary. Pre-fix v3.17.0 itsms attempts: 207.9/599.9/599.8 s, 0 target HTTP.
+- Same-window ARTEX task 9 was a degraded slow-gateway window: timeout 784 s,
+  26 LLM (24 ok/2 err; ok-only median 73.5 s, p95 165.1 s, max 196.0 s), only
+  1 proxy exchange, 0/6 goals, no summary. It is not a stable ARTEX baseline;
+  pre-fix task 8 remains 640 s / 66 LLM / 139 HTTP / 0 finding.
+- Official v3.18.0 post-deploy validation (default timeouts, no env overrides):
+  - lab smoke task `tsk_ce984a85887a` / run `run_1a83a90e674c`: success 98.7 s,
+    8 turns / 9 LLM all ok, 6 HTTP probes, flag retrieved, high finding
+    `fnd_5a2c16b893a4` promoted from candidate to **confirmed** by the
+    deterministic `unauth-exposure` oracle; 2 evidence / 1 fact / 8 traffic
+    refs; `run_finished=completed/verified`; 2,640-char summary; ¥0.1044.
+  - itsms task `tsk_936152c7723b` / run `run_f9b00178a786`: result `success`
+    in 565.7 s (within the 600 s external cap), 9 turns / 10 LLM all ok with no
+    retry, 11 HTTP probes (10 `http_request` + 1 raw), 354,938 input /
+    219,008 cache / 11,916 output / 5,369 reasoning, ¥0.1880; latency
+    22.0–67.5 s (median 43.3 s, p95/max 67.5 s), all calls below the 90 s
+    header/idle bounds; low open-redirect/unsafe-URL-reflection candidate
+    `fnd_5f5fa6c3ef51` with 3 evidence and 1 recorded fact (one `record_fact`
+    provenance error), 2,340-char Chinese summary; `run_finished=partial`.
+  - workspace 在 16:09 UTC 短暂返回 200 后补了官方 v3.18.0 vs ARTEX
+    task10 的 4 分钟配对：PwnTerm 的 3 次 live 探测仍全部 405，随后停止并
+    交付 2,994 字总结（0 finding、1 evidence、1 fact、164.1 s）；ARTEX
+    task10 在 16:11:51 之后抓到 72×200/4×405/1×456、47 次 LLM、0 finding
+    但 335 s timeout（1/2 goals）。窗口内 WAF 解封时点不一致，两侧访问
+    条件不对称，**本次 workspace 不可比**；selfbi 仍 405。详见
+    [BENCH-V318-ARTEX.md](BENCH-V318-ARTEX.md)。
+
 ## Current server state
 
-- Release `v3.17.0` published: GitHub release, cross-platform binaries, Web UI bundle,
+- Release `v3.18.0` published: GitHub release, cross-platform binaries, Web UI bundle,
   npm package and Homebrew formula; server runs the official linux-amd64 asset.
-- `pwnterm` binary: `3.17.0`, `sha256 7ba41e7b2f76dafddb560983caa03fa336355e288bad5f67b9cc7017c3ed4e1b`; Web bundle `3.17.0`, `sha256 f16be70cc28a3c1e219b7fbadb7bfc150a177dd6482321dc546af6a1fa0dc23e`.
+- `pwnterm` binary: `3.18.0`, `sha256 b27985b05dccc8eb0bc0a756950825fa90b55bb05e421a39174b292b22c97883`; Web bundle `3.18.0`, `sha256 e33220be30fdc409bec2f19a2b9330f7b38cdf0c5e485d3a8de4ac04381d5a08`.
 - `/remote` daemon listens on `*:8787` with the original TLS certificate fingerprint.
 - `pwnterm-daemon`, `pwnterm-safety-watchdog`, `pwnterm-artex-labnet`: active.
 - `/remote` sessions survive daemon restarts via a persisted cookie secret;
@@ -276,6 +330,11 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
   24 h root-path WAF punishment history (including 456 blocks) to the shared
   WAF-pressure context; see
   [CONTENT-FILTER-CLOSE-OUT-V3.17.md](CONTENT-FILTER-CLOSE-OUT-V3.17.md).
+- v3.18.0 adds streaming provider response-header and idle timeouts (90 s
+  defaults, env overrides), retryable idle interruption with parent-cancel
+  precedence, separate stream/non-stream transports, 30 s provider dial
+  timeout, and correct error-vs-interrupted classification when provider
+  timeouts exhaust retries; see [BENCH-V318-ARTEX.md](BENCH-V318-ARTEX.md).
 - SSH is key-only (`PasswordAuthentication no`, root `without-password`).
 - `safety.log`: no new alerts; no SRC queue is auto-started.
 
