@@ -773,7 +773,10 @@ func TestProxyProfileNoOverrideKeepsGlobalRoute(t *testing.T) {
 	if proxyA.count() != 1 || proxyB.count() != 1 {
 		t.Fatalf("override counts A=%d B=%d, want 1/1", proxyA.count(), proxyB.count())
 	}
-	if _, err := callToolJSON(t, httpTool, context.Background(), map[string]any{"url": targetURL}); err != nil {
+	// The baseline GET is identical to the first exchange; force_retest makes
+	// this an explicit fresh routing check instead of a duplicate-preflight
+	// reuse (the duplicate preflight now runs with a default/global proxy route).
+	if _, err := callToolJSON(t, httpTool, context.Background(), map[string]any{"url": targetURL, "force_retest": true}); err != nil {
 		t.Fatalf("post-override baseline http_request: %v", err)
 	}
 	if proxyA.count() != 2 || proxyB.count() != 1 {

@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.16.2] - 2027-01-01
+
+### Fixed
+
+- Release gate only: updated `TestProxyProfileNoOverrideKeepsGlobalRoute` to use `force_retest=true` on its final identical GET after the v3.16.1 gate fix made the duplicate preflight run with default/global proxy routes. The v3.16.1 tag failed Test/Race gates on this pre-existing test expectation before any binary, GitHub release, npm package or Homebrew formula was published; v3.16.2 is the first published build containing the v3.16.1 duplicate-preflight fix.
+
 ## [3.16.1] - 2027-01-01
 
 ### Fixed
