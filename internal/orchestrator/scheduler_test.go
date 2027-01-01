@@ -62,7 +62,7 @@ func (f *fakeCaller) StreamChunks(context.Context, api.MessageRequest, func(api.
 }
 
 func TestSchedulerNonBlockingApprovalAndResume(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), scaledTestTimeout(10*time.Second))
 	defer cancel()
 
 	store, err := platform.Open(filepath.Join(t.TempDir(), "platform.db"))
@@ -265,7 +265,7 @@ func TestSchedulerNonBlockingApprovalAndResume(t *testing.T) {
 
 func TestSchedulerRoleTieredModelRoutingAndWorkerConcludeSalvage(t *testing.T) {
 	t.Setenv("PWNTERM_HOME", t.TempDir())
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), scaledTestTimeout(10*time.Second))
 	defer cancel()
 
 	store, err := platform.Open(filepath.Join(t.TempDir(), "platform.db"))
@@ -413,7 +413,7 @@ func TestSchedulerRoleTieredModelRoutingAndWorkerConcludeSalvage(t *testing.T) {
 
 func TestSchedulerEditAndAllowEnforcesModifiedInputAndBlocksOriginalL3Retry(t *testing.T) {
 	t.Setenv("PWNTERM_HOME", t.TempDir())
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), scaledTestTimeout(10*time.Second))
 	defer cancel()
 
 	var hitMu sync.Mutex

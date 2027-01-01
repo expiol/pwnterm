@@ -56,7 +56,7 @@ func setSchedulerModel(sched *Scheduler, caller *fakeCaller) {
 }
 
 func TestSchedulerWorkerRecordsRedactedTracesAndSearchTool(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), scaledTestTimeout(15*time.Second))
 	defer cancel()
 	store, svc, task, hyp, sched, rt := newSchedulerTraceFixture(t)
 
@@ -235,7 +235,7 @@ func TestSchedulerWorkerRecordsRedactedTracesAndSearchTool(t *testing.T) {
 }
 
 func TestSchedulerPlannerRecordsPlannerTrace(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), scaledTestTimeout(15*time.Second))
 	defer cancel()
 	store, _, task, _, sched, rt := newSchedulerTraceFixture(t)
 

@@ -31,7 +31,7 @@ func workerPromptFor(h platform.Hypothesis) string {
 //   - operator steering about SSRF on a planner pass beats the broad BOLA goal.
 func TestSchedulerPlannerAndWorkerAutoLoadPlaybookFromTaskGoal(t *testing.T) {
 	t.Setenv("PWNTERM_HOME", t.TempDir())
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), scaledTestTimeout(10*time.Second))
 	defer cancel()
 
 	store, err := platform.Open(filepath.Join(t.TempDir(), "platform.db"))

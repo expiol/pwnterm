@@ -19,7 +19,7 @@ import (
 )
 
 func TestSchedulerPersistsDurablePlannerAndWorkerRunTreesAndTraceFile(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), scaledTestTimeout(10*time.Second))
 	defer cancel()
 
 	tmp := t.TempDir()

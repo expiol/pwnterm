@@ -76,7 +76,7 @@ func verifierTestTextResponse(req api.MessageRequest, text string) *api.MessageR
 func waitForVerifierTaskDone(t *testing.T, sched *Scheduler, store *platform.Store, taskID string) {
 	t.Helper()
 	ctx := context.Background()
-	deadline := time.Now().Add(8 * time.Second)
+	deadline := time.Now().Add(scaledTestTimeout(8 * time.Second))
 	for time.Now().Before(deadline) {
 		tk, err := store.GetTask(ctx, taskID)
 		if err == nil && tk.Status == platform.TaskDone && !sched.IsRunning(taskID) {

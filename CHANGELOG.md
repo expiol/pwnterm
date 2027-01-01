@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.16.3] - 2027-01-01
+
+### Fixed
+
+- Race-test stability (test-only): orchestrator scheduler tests now scale their outer test deadlines 3× when built with the race detector (and the verifier polling helper gets the same headroom). v3.16.2 release attempts hit 10–15 s timeouts in two different scheduler tests under race/CI load; the product code is unchanged from v3.16.2. v3.16.3 is the published build.
+
 ## [3.16.2] - 2027-01-01
 
 ### Fixed

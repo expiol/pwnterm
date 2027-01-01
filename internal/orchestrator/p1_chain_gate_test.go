@@ -41,7 +41,7 @@ func waitForSchedulerEvent(sched *Scheduler) <-chan Event {
 // refuses to dispatch them while their target host is pending operator
 // approval. The task must stay running (waiting), never done.
 func TestSchedulerRequeuesRunningAfterRestart(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), scaledTestTimeout(10*time.Second))
 	defer cancel()
 	store, svc := p1SchedulerStore(t)
 
@@ -95,7 +95,7 @@ func TestSchedulerRequeuesRunningAfterRestart(t *testing.T) {
 // but only a model claim (no trusted evidence) keeps its dependent pending and
 // unclaimed; the loop waits instead of dispatching, cascading or marking done.
 func TestSchedulerWaitsForModelOnlyDependency(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), scaledTestTimeout(10*time.Second))
 	defer cancel()
 	store, svc := p1SchedulerStore(t)
 

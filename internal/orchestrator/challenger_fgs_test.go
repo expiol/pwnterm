@@ -177,7 +177,7 @@ func TestPlannerAntiBlindCancelRequiresWorkerTraceInspection(t *testing.T) {
 }
 
 func TestStagnantAndUncommittedBranchesReceiveObservationOnlyPrefix(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), scaledTestTimeout(15*time.Second))
 	defer cancel()
 	store, _, task, sched := newFGSTestScheduler(t)
 	rt := &runningTask{taskID: task.ID, wakeCh: make(chan struct{}, 1), done: make(chan struct{})}
@@ -355,7 +355,7 @@ func TestChallengerToolsetIsolationAndCounterResetRules(t *testing.T) {
 }
 
 func TestSchedulerAutomaticallyRunsChallengerAfterSixFruitlessBranchesAndDispatchesCounterHypothesis(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), scaledTestTimeout(15*time.Second))
 	defer cancel()
 	store, svc, task, sched := newFGSTestScheduler(t)
 	seedTrustedEvidenceForTask(t, ctx, svc, task.ID, "Operator-verified baseline FGS proof")
