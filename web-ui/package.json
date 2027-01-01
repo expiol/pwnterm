@@ -1,6 +1,6 @@
 {
   "name": "@pwnterm/web-ui",
-  "version": "3.16.3",
+  "version": "3.17.0",
   "private": true,
   "type": "module",
   "scripts": {
