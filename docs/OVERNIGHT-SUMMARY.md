@@ -172,11 +172,51 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
 - v3.15 details and remaining work:
   [TRACE-DRIVEN-V3.15.md](TRACE-DRIVEN-V3.15.md).
 
+### v3.16.3 release verification (published), v3.16.0 feature release
+
+- Local gates: `go test ./... -count=1`, `go vet ./...`,
+  `golangci-lint run ./cmd/... ./internal/...` and package race tests pass;
+  `pwnterm-eval` non-live on the v3.16.x binary: **29 passed, 3 deselected**.
+- Release chain: v3.16.0 workflow `53069161105` succeeded and was deployed, but
+  post-release gate validation found the HTTP duplicate preflight skipped when
+  the live host's default proxy resolver returned `ok=true`. v3.16.1 workflow
+  `53072532597` failed Test/Race on a proxy-routing test that expected the now
+  preflight-reused GET; v3.16.2 workflow `53107165259` failed Race on unrelated
+  orchestrator scheduler timeouts; neither published assets/npm/Homebrew.
+  **v3.16.3** (`9a629b0`) scales orchestrator test deadlines under `-race`,
+  passed workflow `53111481487` (test, race, lint, Web UI, all binaries,
+  GitHub release, npm, Homebrew) and is deployed.
+- Release assets: `pwnterm-linux-amd64`
+  `e421bfcc868e3c8ab4b2af428dd938ad962d7cd9d7a62cad3a92cd5f44ce4f69`;
+  `pwnterm-web-ui.tar.gz`
+  `a69968b5c4156790c06d93cdc1444baf8926d24914095dbb643fb39513010d8f`;
+  GitHub release published `2027-01-01T08:26:36Z`; npm/Homebrew `3.16.3`.
+- Live v3.15.0 concurrency wave (no `--max-turns`/token budget): 32 concurrent
+  runs, 767 model requests, 40.1M prompt tokens, 82.5% cache hit, 734 HTTP
+  probes, zero trace errors/retries; 30 success + 2 content_filter refusals.
+  231/734 probes were exact duplicates; 137 Punish-Loc blocks/36 root 405s on
+  PWN-23 and 157 405s on PWN-40 exposed the shared-WAF-pressure problem.
+- v3.16.x changes: recent-duplicate GET/HEAD preflight with `force_retest`;
+  `merge_findings` tool + `evidence_links` migration in `MergeFindings`;
+  terminal refusal subtypes preserved instead of gate-rewritten to `partial`;
+  live Shared Task WAF Pressure tail section across concurrent runs.
+- Post-release v3.16.0 validation wave (14 concurrent, peak 14): 12 success +
+  2 content_filter refusals, 322 requests, 79 HTTP probes, 79.7% cache;
+  WAF-pressure tail signal worked live (599–601-char tail jump, 11 real runs
+  cited shared block statistics), `merge_findings` consolidated PWN-43's three
+  duplicate findings into one confirmed primary with 18 evidence links, and
+  refused runs persisted as `refused/refused`. The v3.16.0 HTTP gate bug was
+  caught by a 4-run deterministic gate test; after deploying v3.16.3 the same
+  test produced only 6 new traffic rows for 16 calls (10 reused, 4
+  `force_retest` fresh).
+- Details and remaining work:
+  [TRACE-DRIVEN-CONCURRENCY-V3.16.md](TRACE-DRIVEN-CONCURRENCY-V3.16.md).
+
 ## Current server state
 
-- Release `v3.15.0` published: GitHub release, cross-platform binaries, Web UI bundle,
+- Release `v3.16.3` published: GitHub release, cross-platform binaries, Web UI bundle,
   npm package and Homebrew formula; server runs the official linux-amd64 asset.
-- `pwnterm` binary: `3.15.0`, `sha256 07e9b2e52221f3c00c5d77ba087e3be50456cbf92af21d6d0c2c544a58584b39`; Web bundle `3.15.0`, `sha256 1613ebb138da94c32544de89f153dd6b797603f89d637561bcfd42a96a5abee2`.
+- `pwnterm` binary: `3.16.3`, `sha256 e421bfcc868e3c8ab4b2af428dd938ad962d7cd9d7a62cad3a92cd5f44ce4f69`; Web bundle `3.16.3`, `sha256 a69968b5c4156790c06d93cdc1444baf8926d24914095dbb643fb39513010d8f`.
 - `/remote` daemon listens on `*:8787` with the original TLS certificate fingerprint.
 - `pwnterm-daemon`, `pwnterm-safety-watchdog`, `pwnterm-artex-labnet`: active.
 - `/remote` sessions survive daemon restarts via a persisted cookie secret;
@@ -198,6 +238,10 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
 - v3.14.0 adds effective-token estimation (thinking omitted from estimates),
   effective/thinking/tail trace fields, bounded Situation Board output and
   durable memory-note projection on top of the engagement-memory work.
+- v3.16.x adds the visible run clock, bounded prior-traffic review guidance,
+  duplicate GET/HEAD preflight reuse, `merge_findings` with evidence-link
+  migration, terminal refusal subtype preservation and shared live WAF-pressure
+  context; see [TRACE-DRIVEN-CONCURRENCY-V3.16.md](TRACE-DRIVEN-CONCURRENCY-V3.16.md).
 - SSH is key-only (`PasswordAuthentication no`, root `without-password`).
 - `safety.log`: no new alerts; no SRC queue is auto-started.
 
