@@ -293,7 +293,8 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
     交付 2,994 字总结（0 finding、1 evidence、1 fact、164.1 s）；ARTEX
     task10 在 16:11:51 之后抓到 72×200/4×405/1×456、47 次 LLM、0 finding
     但 335 s timeout（1/2 goals）。窗口内 WAF 解封时点不一致，两侧访问
-    条件不对称，**本次 workspace 不可比**；selfbi 仍 405。详见
+    条件不对称，**本次 workspace 不可比**；16:18 UTC 复检 workspace 又
+    回到 405，selfbi 仍 405。详见
     [BENCH-V318-ARTEX.md](BENCH-V318-ARTEX.md)。
 
 ## Current server state

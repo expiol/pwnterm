@@ -455,6 +455,7 @@ create 日志显示只创建了 PwnTerm 任务 `tsk_23faeaec18e8`（workspace）
 - **WAF 状态在窗口内变化，两侧访问条件不对称**：16:09:07 UTC 裸 `curl` 根路径为 200；PwnTerm 于 16:09:56 启动，其 3 次 live 探测在 16:10–16:11 区间均拿到 **405**（默认 CLI 头、Chrome 指纹 raw 请求、robots 均 405），随后按持久 WAF 信号在第 3 个流量行后停止探测并交付总结；ARTEX task10 的首条 egress allow/traffic 出现在 **16:11:51**，此后 proxy 记录 72×200（另有 4×405、1×456），即 workspace 在 ARTEX 探测阶段已基本解封。**同一 4 分钟窗口内两侧实际面对不同 WAF 状态**，因此不能用 HTTP 数量/200 数量比较“覆盖率”，也不能用 164 s vs 335 s 比较效率。
 - **两侧都在约束内收尾**：PwnTerm 未在 405 后继续扫描/换路径，0 tool error，产出 1 evidence/1 fact/2,994 字总结（明确写“无应用层测试可行、egress IP 处于 WAF 惩罚”）；ARTEX 在 300 s 时间盒后 timeout，但已做 47 次 LLM、72 个 200 响应、0 finding、1/2 goals，未形成有效漏洞或报告。ARTEX 这一窗口的 47/47 LLM 全 ok、延迟 2.9–31.8 s，与 task9 慢流退化不同，属于**可正常调用但 WAF 解封时点错位**的窗口。
 - **与 pre-fix 阻塞记录的关系**：§7 的 workspace 在 14:54 UTC 仍 405，本次 16:09–16:11 的解封说明 WAF 惩罚会随时间恢复；但解封时点不由 harness 控制，且与 ARTEX 的探测时点不一致。本次是**第一次** workspace 实际运行产物；不能据此改写 §7（14:54 仍阻塞）或得出“workspace 上 PwnTerm 与 ARTEX 能力对比”。
+- **16:18:57 UTC 复检**：workspace 又回到 **405**（itsms 401、selfbi 405）；这说明本次 workspace 只是短暂解封窗口，不能当作稳定可达状态，也再次说明该配对仅能作为环境时变记录。
 - **后续正确做法**：在 workspace 稳定返回 200 的窗口内，重新同时启动 PwnTerm 官方二进制与 ARTEX（记录两边首个请求时间、WAF 状态、egress 路径）；或对两侧采用相同 WAF 预热/冷却窗口与同一 egress 路径；否则 workspace 只能标记为“环境时变、本次不可比”，selfbi 继续标记 `environment_blocked_waf`。若 WAF 再次 405，PwnTerm 的持久 WAF 历史与停止策略按预期工作，不应继续硬扫。
 
 ### TODO-3 post-fix 后的已知缺口
