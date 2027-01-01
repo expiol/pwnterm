@@ -36,6 +36,12 @@ func IsRetryableError(err error) bool {
 	if nonRetryableLimitPattern.MatchString(msg) {
 		return false
 	}
+	// Stream interruptions (including our idle-timeout sentinel) are transient:
+	// the upstream connection stalled or was cut before a terminal event, so the
+	// same provider may be retried and the next profile is eligible as fallback.
+	if errors.Is(err, internalapi.ErrStreamIdleTimeout) || errors.Is(err, internalapi.ErrStreamInterrupted) {
+		return true
+	}
 	var apiErr *internalapi.APIError
 	if errors.As(err, &apiErr) {
 		if header := strings.ToLower(strings.TrimSpace(apiErr.Headers["X-Should-Retry"])); header == "false" {

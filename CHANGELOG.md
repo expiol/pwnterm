@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.18.0] - 2027-01-01
+
+### Added
+
+- Streaming provider timeouts: a response-header timeout (default **90 s**) and a per-read stream idle timeout (default **90 s**). Both are configurable with `PWNTERM_RESPONSE_HEADER_TIMEOUT` / `PWNTERM_STREAM_IDLE_TIMEOUT`; `PWNTERM_API_TIMEOUT` (non-streaming total, default 60 s) and `PWNTERM_STREAM_TIMEOUT` (streaming total, default 10 min) remain available. A stalled stream now fails with `ErrStreamInterrupted` + `ErrStreamIdleTimeout` and is classified retryable/fallback-eligible; run-context cancellation takes precedence over the idle timer and is never treated as a retryable timeout.
+- Explicit retry/fallback classification for stream interruptions; OpenAI and Anthropic truncated-stream errors wrap `ErrStreamInterrupted`; `internal/api` re-exports `ErrStreamIdleTimeout`.
+- Provider connection hardening: 30 s dial timeout (including the egress-gateway dial), separate stream/non-stream transports cloned from `http.DefaultTransport` (with a safe fallback when `DefaultTransport` is replaced), and tests for response-header timeout, idle timeout, idle timer reset on data, partial-stream no-replay, parent cancellation, truncated Anthropic streams, and engine timeout classification.
+
+### Changed
+
+- The response-header bound applies only to the streaming transport. Non-streaming calls remain bounded by `PWNTERM_API_TIMEOUT` and are not silently capped at the streaming header timeout.
+- Provider timeout exhaustion is no longer reported as an interrupted run: the query engine now treats only run-context cancellation, operator abort, or `context.Canceled` as interruption; exhausted header/overall timeouts emit a normal `error` result with trace `error_type=timeout`.
+- `PWNTERM_NO_RETRY` now also clears provider-level retries. Defaults are unchanged: provider HTTP retries `0`, agent retries `3`, streaming total `10m`, non-streaming total `60s`.
+
+### Fixed
+
+- A gateway that accepted the streaming connection but stalled for 324–599.9 s could consume an entire 8-minute SRC run with zero tools and zero target HTTP. Streaming calls now fail at the 90 s header/idle bound, are surfaced as retryable errors, and let the existing agent retry/fallback logic recover or terminate promptly.
+- Provider timeout exhaustion was misclassified as `interrupted` on Go 1.26 because `http.Client.Timeout` / `ResponseHeaderTimeout` errors satisfy `errors.Is(err, context.DeadlineExceeded)`.
+
+### Verification
+
+- Local gates: `go test ./... -count=1` passed across all packages including `cmd/pwnterm` E2E; `go test -race ./internal/api ./internal/services/api ./internal/query ./internal/settings -count=1` passed; `go vet ./cmd/... ./internal/...` clean; `golangci-lint` 0 issues; Web UI typecheck, **169** unit tests and production build passing.
+- Live dev binary `3.18.0-dev` on itsms (cold task `tsk_0510b2cd8e50`, same brief/ROE, env header/idle 90 s, stream total 120 s, agent retries 2): result `success` in **249.3 s**, 9 turns, 10 LLM calls all ok with no retry, **10 HTTP probes** (6 `http_request` + 4 `raw_http_request`), 369,618 input / 197,760 cache (53.5%) / 10,391 output / 5,752 reasoning tokens, ¥0.2174; medium **candidate** finding `fnd_8c8b98bc0a55` (open redirect via unsigned OIDC state reflected into the gateway error page `refresh_info.url`) with proof + control evidence `evd_35dfc1899c4f` / `evd_3a1fc7d0ab66`, facts `nod_64597b605b0c` / `nod_087727f6e7c9`, and a 3,439-char summary; the `run_finished` event is `partial` while the CLI result is `success` (final summary cites time-box convergence and WAF pressure). Pre-fix v3.17.0 itsms attempts took 207.9 s / 599.9 s / 599.8 s with **0 target HTTP**.
+- Same-window paired ARTEX task 9: `timeout`, wall 784 s, 26 LLM records (24 ok / 2 error; median 76.9 s, p95 159.1 s, max 196.0 s), 1 proxy exchange, 0 finding; the pre-fix ARTEX task 8 baseline was 640 s / 66 LLM / 139 HTTP / 0 finding. Full data, caveats and the ARTEX latency volatility are recorded in [docs/BENCH-V318-ARTEX.md](docs/BENCH-V318-ARTEX.md).
+
 ## [3.17.0] - 2027-01-01
 
 ### Added

@@ -262,7 +262,7 @@ func (p *OpenAIProvider) StreamChunks(ctx context.Context, req MessageRequest, o
 		return onChunk(StreamChunk{Type: "stop", Role: "assistant", StopReason: "tool_use"})
 	}
 	if !flushed {
-		return fmt.Errorf("OpenAI-compatible stream ended without finish_reason (truncated or non-SSE response)")
+		return fmt.Errorf("%w: OpenAI-compatible stream ended without finish_reason (truncated or non-SSE response)", internalapi.ErrStreamInterrupted)
 	}
 	return nil
 }

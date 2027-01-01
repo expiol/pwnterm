@@ -959,7 +959,7 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 		applyTraceStats(&respTrace, stats)
 		e.emitTrace(respTrace)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || e.abortController.IsAborted() || ctx.Err() != nil {
+			if e.isRunInterruption(ctx, err) {
 				e.emitInterrupted(output, turnCount)
 				return
 			}
@@ -1336,7 +1336,7 @@ func (e *QueryEngine) concludeOnMaxTurns(ctx context.Context, turnCount int, out
 	applyTraceStats(&respTrace, stats)
 	e.emitTrace(respTrace)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || e.abortController.IsAborted() || ctx.Err() != nil {
+		if e.isRunInterruption(ctx, err) {
 			e.emitInterrupted(output, turnCount)
 			return true
 		}
@@ -1505,6 +1505,24 @@ func messageContainsToolResult(raw json.RawMessage) bool {
 		}
 	}
 	return false
+}
+
+// isRunInterruption reports whether the run itself was stopped by the operator
+// or by the run context rather than by a failing provider call. Go's
+// http.Client.Timeout / ResponseHeaderTimeout errors satisfy
+// errors.Is(err, context.DeadlineExceeded) even though the run context is still
+// alive; classifying those as interrupted hid provider-timeout exhaustion
+// behind a generic "run interrupted" result. Run-level cancellation is decided
+// solely by the run context and abort controller (plus an explicit
+// context.Canceled from a call path).
+func (e *QueryEngine) isRunInterruption(ctx context.Context, err error) bool {
+	if e.abortController != nil && e.abortController.IsAborted() {
+		return true
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return true
+	}
+	return errors.Is(err, context.Canceled)
 }
 
 // processUserInput processes user input and returns messages.

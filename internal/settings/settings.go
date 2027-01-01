@@ -669,6 +669,7 @@ func (c *Config) Resolve(ov Overrides) Effective {
 	eff.Category = string(provider.Classify(eff.ProviderID, eff.BaseURL, eff.Model))
 	if eff.Retry.Disabled {
 		eff.Retry.MaxRetries = 0
+		eff.Retry.ProviderMaxRetries = 0
 	}
 	// Ensure effective provider is always a protocol understood by internal/api.
 	if eff.Provider != "" {

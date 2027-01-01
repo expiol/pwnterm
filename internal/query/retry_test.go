@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -229,5 +230,95 @@ func TestRunModelTurnNonRetryableFailureSkipsFallback(t *testing.T) {
 	}
 	if !sawError {
 		t.Fatalf("missing system error event with upstream message in %+v", events)
+	}
+}
+
+func TestRunModelTurnExhaustedProviderTimeoutEmitsErrorNotInterrupted(t *testing.T) {
+	timeoutErr := func() error {
+		// Mirrors net/http ResponseHeaderTimeout / Client.Timeout: the error
+		// chain contains context.DeadlineExceeded while the run context is
+		// still alive.
+		return fmt.Errorf("OpenAI API error: request timed out awaiting response headers: %w", context.DeadlineExceeded)
+	}
+	primary := &flakyCaller{failures: []error{timeoutErr(), timeoutErr(), timeoutErr()}}
+	result, events := runRetryEngine(t, QueryEngineConfig{
+		ModelTargets: []ModelTarget{{ProfileName: "primary", Provider: "openai", ProviderID: "deepseek", Model: "deepseek-flash", PromptStyle: "relaxed", Caller: primary}},
+		RetryPolicy:  RetryPolicy{Enabled: true, MaxRetries: 2, BaseDelay: time.Millisecond, MaxDelay: 10 * time.Millisecond},
+		RetrySleep:   func(context.Context, time.Duration) error { return nil },
+	}, "do the task")
+	if primary.callCount() != 3 {
+		t.Fatalf("model calls = %d, want 3 (initial + 2 retries)", primary.callCount())
+	}
+	if result.Subtype != "error" || !result.IsError {
+		t.Fatalf("result = %+v, want error result after provider timeout exhaustion", result)
+	}
+	if result.Subtype == "interrupted" {
+		t.Fatal("provider timeout exhaustion must not be reported as a run interruption")
+	}
+	if !strings.Contains(result.Result, "timed out") {
+		t.Fatalf("result text = %q, want provider timeout detail", result.Result)
+	}
+	retryStarts, interruptedEvents := 0, 0
+	for _, ev := range events {
+		if ev["subtype"] == "auto_retry_start" {
+			retryStarts++
+		}
+		if ev["subtype"] == "interrupted" {
+			interruptedEvents++
+		}
+	}
+	if retryStarts != 2 {
+		t.Fatalf("auto_retry_start events = %d, want 2", retryStarts)
+	}
+	if interruptedEvents != 0 {
+		t.Fatalf("interrupted events = %d, want 0 for live run context", interruptedEvents)
+	}
+}
+
+func TestQueryEngineContextDeadlineIsInterrupted(t *testing.T) {
+	engine := NewQueryEngine(QueryEngineConfig{})
+	engine.caller = cancelingCaller{}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+
+	output, err := engine.SubmitMessage(ctx, "wait")
+	if err != nil {
+		t.Fatalf("SubmitMessage err = %v", err)
+	}
+	result := drainForResult(t, output)
+	if result.Subtype != "interrupted" || !result.IsError {
+		t.Fatalf("result = %+v, want interrupted error result for run-context deadline", result)
+	}
+}
+
+func TestRunModelTurnIdleTimeoutFallsBackToNextProfile(t *testing.T) {
+	idleErr := fmt.Errorf("%w: no data received: %w", internalapi.ErrStreamInterrupted, internalapi.ErrStreamIdleTimeout)
+	primary := &flakyCaller{failures: []error{idleErr, idleErr, idleErr}}
+	secondary := &flakyCaller{responses: []*api.MessageResponse{textResponse("fallback answered")}}
+	result, events := runRetryEngine(t, QueryEngineConfig{
+		ModelTargets: []ModelTarget{
+			{ProfileName: "primary", Provider: "openai", ProviderID: "openai", Model: "gpt-4o-mini", PromptStyle: "guarded", Caller: primary},
+			{ProfileName: "backup", Provider: "openai", ProviderID: "deepseek", Model: "deepseek-flash", PromptStyle: "relaxed", Caller: secondary},
+		},
+		RetryPolicy: RetryPolicy{Enabled: true, MaxRetries: 2, BaseDelay: time.Millisecond, MaxDelay: 10 * time.Millisecond},
+		RetrySleep:  func(context.Context, time.Duration) error { return nil },
+	}, "do the task")
+	if result.IsError {
+		t.Fatalf("result unexpectedly errored: %+v", result)
+	}
+	if primary.callCount() != 3 || secondary.callCount() != 1 {
+		t.Fatalf("calls primary=%d secondary=%d, want 3/1", primary.callCount(), secondary.callCount())
+	}
+	sawFallback := false
+	for _, ev := range events {
+		if ev["subtype"] == "model_fallback" {
+			sawFallback = true
+			if !strings.Contains(ev["reason"], "stream idle timeout") {
+				t.Fatalf("fallback reason = %q, want idle timeout detail", ev["reason"])
+			}
+		}
+	}
+	if !sawFallback {
+		t.Fatalf("missing model_fallback event in %+v", events)
 	}
 }

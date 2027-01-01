@@ -12,8 +12,10 @@ import (
 )
 
 const (
-	defaultRequestTimeout = 60 * time.Second
-	defaultStreamTimeout  = 10 * time.Minute
+	defaultRequestTimeout        = 60 * time.Second
+	defaultStreamTimeout         = 10 * time.Minute
+	defaultResponseHeaderTimeout = 90 * time.Second
+	defaultStreamIdleTimeout     = 90 * time.Second
 )
 
 // Provider implements a concrete model API backend.
@@ -47,6 +49,12 @@ func NewClient(config Config) *Client {
 	if config.StreamTimeout == 0 {
 		config.StreamTimeout = defaultStreamTimeout
 	}
+	if config.ResponseHeaderTimeout <= 0 {
+		config.ResponseHeaderTimeout = defaultResponseHeaderTimeout
+	}
+	if config.StreamIdleTimeout <= 0 {
+		config.StreamIdleTimeout = defaultStreamIdleTimeout
+	}
 	if config.MaxRetries < 0 {
 		config.MaxRetries = 0
 	}
@@ -54,16 +62,12 @@ func NewClient(config Config) *Client {
 		internalapi.SetAPILoggingEnabled(true)
 	}
 
-	var transport http.RoundTripper
-	if config.DialContext != nil {
-		transport = &http.Transport{
-			Proxy:             nil,
-			ForceAttemptHTTP2: true,
-			DialContext:       config.DialContext,
-		}
-	}
-	httpClient := &http.Client{Timeout: config.Timeout, Transport: transport}
-	streamClient := &http.Client{Timeout: config.StreamTimeout, Transport: transport}
+	// Keep separate transports: the response-header bound exists to stop a
+	// stalled streaming gateway, while non-streaming calls are already bounded
+	// by http.Client.Timeout and must not be silently capped by a smaller
+	// streaming header timeout when PWNTERM_API_TIMEOUT is set higher.
+	httpClient := &http.Client{Timeout: config.Timeout, Transport: newProviderTransport(config, 0)}
+	streamClient := &http.Client{Timeout: config.StreamTimeout, Transport: newProviderTransport(config, config.ResponseHeaderTimeout)}
 	var provider Provider
 	switch normalizeProvider(config.Provider) {
 	case ProviderOpenAI:
@@ -73,6 +77,30 @@ func NewClient(config Config) *Client {
 	}
 
 	return &Client{provider: provider, config: config}
+}
+
+func newProviderTransport(config Config, responseHeaderTimeout time.Duration) *http.Transport {
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport = base.Clone()
+	}
+	if transport == nil {
+		// http.DefaultTransport was replaced by a custom RoundTripper (common in
+		// tests/embedders); build an equivalent transport instead of panicking.
+		transport = &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			ForceAttemptHTTP2:     true,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: time.Second,
+			IdleConnTimeout:       90 * time.Second,
+		}
+	}
+	if config.DialContext != nil {
+		transport.Proxy = nil
+		transport.DialContext = config.DialContext
+	}
+	transport.ResponseHeaderTimeout = responseHeaderTimeout
+	return transport
 }
 
 // ResolveProvider normalizes an explicit provider or infers one from environment variables.
@@ -272,11 +300,12 @@ func requestOptions(client *http.Client, config Config, model string) internalap
 		querySource = "repl_main_thread"
 	}
 	return internalapi.RequestOptions{
-		HTTPClient:    client,
-		MaxRetries:    config.MaxRetries,
-		MaxRetriesSet: true,
-		Timeout:       timeout,
-		Model:         model,
-		QuerySource:   querySource,
+		HTTPClient:        client,
+		MaxRetries:        config.MaxRetries,
+		MaxRetriesSet:     true,
+		Timeout:           timeout,
+		StreamIdleTimeout: config.StreamIdleTimeout,
+		Model:             model,
+		QuerySource:       querySource,
 	}
 }

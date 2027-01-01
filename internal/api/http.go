@@ -12,6 +12,11 @@ import (
 // errors are produced by internal/services/api.
 var ErrStreamInterrupted = internalapi.ErrStreamInterrupted
 
+// ErrStreamIdleTimeout is re-exported for callers that distinguish a stalled
+// stream body from other interruptions. Idle timeout errors wrap both
+// ErrStreamIdleTimeout and ErrStreamInterrupted.
+var ErrStreamIdleTimeout = internalapi.ErrStreamIdleTimeout
+
 func formatAPIError(provider string, err error) error {
 	if err == nil {
 		return nil

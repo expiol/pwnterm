@@ -390,7 +390,7 @@ func (p *AnthropicProvider) streamEvents(ctx context.Context, req MessageRequest
 		return err
 	}
 	if !sawMessageStop && !sawStopReason {
-		return fmt.Errorf("anthropic stream ended before a terminal event (message_stop/message_delta); response was truncated or not SSE")
+		return fmt.Errorf("%w: anthropic stream ended before a terminal event (message_stop/message_delta); response was truncated or not SSE", internalapi.ErrStreamInterrupted)
 	}
 	return nil
 }

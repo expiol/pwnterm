@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/expiol/pwnterm/internal/constants"
@@ -19,14 +20,20 @@ import (
 // distinguish a partial stream from an API-level rejection before streaming.
 var ErrStreamInterrupted = errors.New("stream interrupted")
 
+// ErrStreamIdleTimeout marks a streaming response that stopped delivering data
+// for longer than the configured idle timeout. It wraps ErrStreamInterrupted so
+// existing partial-stream handling and retry classification still apply.
+var ErrStreamIdleTimeout = errors.New("stream idle timeout")
+
 // RequestOptions contains transport options used by the high-level pkg/api client.
 type RequestOptions struct {
-	HTTPClient    *http.Client
-	MaxRetries    int
-	MaxRetriesSet bool
-	Timeout       time.Duration
-	Model         string
-	QuerySource   string
+	HTTPClient        *http.Client
+	MaxRetries        int
+	MaxRetriesSet     bool
+	Timeout           time.Duration
+	StreamIdleTimeout time.Duration
+	Model             string
+	QuerySource       string
 }
 
 // DoJSONWithRetry sends a JSON request, retries transient failures, and decodes
@@ -50,7 +57,121 @@ func DoJSONWithRetry(ctx context.Context, options RequestOptions, method, url st
 // OpenStreamWithRetry opens a streaming HTTP response. Retries happen only
 // before a successful stream response is returned to the caller.
 func OpenStreamWithRetry(ctx context.Context, options RequestOptions, method, url string, body []byte, setHeaders func(*http.Request)) (*http.Response, error) {
-	return openHTTPWithSharedRetry(ctx, options, method, url, body, setHeaders)
+	if options.StreamIdleTimeout <= 0 {
+		return openHTTPWithSharedRetry(ctx, options, method, url, body, setHeaders)
+	}
+	// Cancel the underlying request when the body stalls so a blocked Read
+	// returns instead of waiting for the overall StreamTimeout. Retries still
+	// happen only inside openHTTPWithSharedRetry, before a 2xx response is
+	// returned; a stream that already emitted partial output is never replayed
+	// automatically here.
+	streamCtx, cancel := context.WithCancelCause(ctx)
+	resp, err := openHTTPWithSharedRetry(streamCtx, options, method, url, body, setHeaders)
+	if err != nil {
+		cancel(nil)
+		return nil, err
+	}
+	resp.Body = newIdleTimeoutBody(ctx, resp.Body, options.StreamIdleTimeout, cancel)
+	return resp, nil
+}
+
+// idleTimeoutBody cancels the stream request when no bytes arrive for timeout.
+// Each successful Read re-arms the timer, so long but active generations keep
+// running while a silently stalled gateway fails fast.
+type idleTimeoutBody struct {
+	parent  context.Context
+	body    io.ReadCloser
+	timeout time.Duration
+	cancel  context.CancelCauseFunc
+
+	mu     sync.Mutex
+	timer  *time.Timer
+	gen    uint64
+	closed bool
+	idle   bool
+}
+
+func newIdleTimeoutBody(parent context.Context, body io.ReadCloser, timeout time.Duration, cancel context.CancelCauseFunc) *idleTimeoutBody {
+	b := &idleTimeoutBody{parent: parent, body: body, timeout: timeout, cancel: cancel}
+	b.arm()
+	return b
+}
+
+func (b *idleTimeoutBody) arm() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed || b.idle {
+		return
+	}
+	b.gen++
+	gen := b.gen
+	if b.timer != nil {
+		b.timer.Stop()
+	}
+	b.timer = time.AfterFunc(b.timeout, func() { b.onTimeout(gen) })
+}
+
+func (b *idleTimeoutBody) onTimeout(gen uint64) {
+	b.mu.Lock()
+	if b.closed || b.idle || gen != b.gen {
+		b.mu.Unlock()
+		return
+	}
+	// An operator/run-context cancellation wins over the idle timer: let the
+	// underlying request surface context.Canceled/DeadlineExceeded so callers
+	// classify it as an interruption, never as a retryable idle timeout.
+	if b.parent != nil && b.parent.Err() != nil {
+		b.mu.Unlock()
+		return
+	}
+	b.idle = true
+	b.mu.Unlock()
+	b.cancel(ErrStreamIdleTimeout)
+}
+
+func (b *idleTimeoutBody) idleErr() error {
+	if b.timeout <= 0 {
+		return ErrStreamIdleTimeout
+	}
+	return fmt.Errorf("%w: no data received for %s: %w", ErrStreamInterrupted, b.timeout, ErrStreamIdleTimeout)
+}
+
+// Read implements io.Reader.
+func (b *idleTimeoutBody) Read(p []byte) (int, error) {
+	n, err := b.body.Read(p)
+	b.mu.Lock()
+	timedOut := b.idle
+	if n > 0 && !b.closed && !timedOut {
+		b.gen++
+		gen := b.gen
+		if b.timer != nil {
+			b.timer.Stop()
+		}
+		b.timer = time.AfterFunc(b.timeout, func() { b.onTimeout(gen) })
+	}
+	b.mu.Unlock()
+	if timedOut {
+		if b.parent == nil || b.parent.Err() == nil {
+			return n, b.idleErr()
+		}
+	}
+	return n, err
+}
+
+// Close implements io.Closer.
+func (b *idleTimeoutBody) Close() error {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil
+	}
+	b.closed = true
+	if b.timer != nil {
+		b.timer.Stop()
+	}
+	b.mu.Unlock()
+	b.cancel(nil)
+	return b.body.Close()
 }
 
 // ReadServerSentEvents reads Server-Sent Events (as well as single-newline

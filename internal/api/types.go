@@ -30,8 +30,17 @@ type Config struct {
 	MaxRetries    int
 	Timeout       time.Duration
 	StreamTimeout time.Duration
-	MaxTokens     int
-	QuerySource   string
+	// ResponseHeaderTimeout bounds how long a provider may take to send
+	// response headers. Non-streaming calls are also bounded by Timeout;
+	// streaming calls would otherwise wait for the full StreamTimeout before
+	// surfacing a gateway that accepted the connection but never answered.
+	ResponseHeaderTimeout time.Duration
+	// StreamIdleTimeout bounds inactivity between response body reads after
+	// headers arrive. A stalled SSE/NDJSON stream fails instead of holding the
+	// run budget until the overall StreamTimeout or an external timeout.
+	StreamIdleTimeout time.Duration
+	MaxTokens         int
+	QuerySource       string
 	// Debug enables structured API telemetry (metadata only; never prompts or keys).
 	Debug       bool
 	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)

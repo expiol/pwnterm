@@ -716,22 +716,34 @@ func (a *App) newAPIClient(eff settings.Effective) *api.Client {
 		MaxRetries: eff.Retry.ProviderMaxRetries,
 		Timeout:    apiTimeoutFromEnv("PWNTERM_API_TIMEOUT"),
 		// Streaming requests otherwise wait up to the 10-minute default before
-		// surfacing a stalled provider. Env override lets long-running agent
-		// tasks bound a hung stream and let retry/fallback take over.
-		StreamTimeout: apiTimeoutFromEnv("PWNTERM_STREAM_TIMEOUT"),
-		Debug:         a.config != nil && a.config.Debug,
+		// surfacing a stalled provider. Bound the response headers separately
+		// from body inactivity so a gateway that accepts the connection but
+		// never answers fails fast, and a stream that stalls mid-way is cut
+		// instead of consuming the whole run budget. Env overrides let
+		// operators tune both for slower or faster providers.
+		StreamTimeout:         apiTimeoutFromEnv("PWNTERM_STREAM_TIMEOUT"),
+		ResponseHeaderTimeout: apiTimeoutFromEnv("PWNTERM_RESPONSE_HEADER_TIMEOUT"),
+		StreamIdleTimeout:     apiTimeoutFromEnv("PWNTERM_STREAM_IDLE_TIMEOUT"),
+		Debug:                 a.config != nil && a.config.Debug,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if a.egressGateway != nil {
 				st := a.egressGateway.UpstreamStatus()
 				if (st.Enabled || st.Locked) && st.IncludeLLM {
-					return a.egressGateway.DialUpstreamOnly(ctx, network, addr)
+					dialCtx, cancel := context.WithTimeout(ctx, providerDialTimeout)
+					defer cancel()
+					return a.egressGateway.DialUpstreamOnly(dialCtx, network, addr)
 				}
 			}
-			var d net.Dialer
+			d := net.Dialer{Timeout: providerDialTimeout, KeepAlive: 30 * time.Second}
 			return d.DialContext(ctx, network, addr)
 		},
 	})
 }
+
+// providerDialTimeout bounds TCP/egress-gateway dialing for model API calls.
+// ResponseHeaderTimeout only starts after a connection exists, so an unbounded
+// dial could still hold a streaming run until the overall StreamTimeout.
+const providerDialTimeout = 30 * time.Second
 
 // apiTimeoutFromEnv parses a positive Go duration (90s, 2m) or integer
 // seconds from an environment variable. Zero means use the api package default.

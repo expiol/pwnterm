@@ -109,7 +109,8 @@ All settings below are accepted by `configure_runtime` with `"action": "update"`
 - **`keep_recent_tokens`**: recent conversation tokens kept verbatim during compaction (default `20000`).
 - **`cwd`**: switch the active session working directory; it must exist and be a directory, and is added to the permitted working directories.
 - **`mouse_select`**: `true` enables drag-to-copy selection; mouse capture disables native terminal trackpad/wheel scrolling.
-- **Retry controls**: `retry_disabled` (bool), `retry_max` (max agent retries; `0` disables), `retry_base_ms` (default `2000`), `retry_max_delay_ms` (default `60000`), `provider_retries` (provider HTTP retry count, default `0`). Keep values non-negative.
+- **Retry controls**: `retry_disabled` (bool), `retry_max` (max agent retries; `0` disables), `retry_base_ms` (default `2000`), `retry_max_delay_ms` (default `60000`), `provider_retries` (provider HTTP retry count, default `0`). Keep values non-negative. Provider retries remain opt-in; transient model failures are normally retried by the agent loop and fallback profiles.
+- **Provider timeout controls** (environment): `PWNTERM_API_TIMEOUT` (non-streaming request total, default `60s`), `PWNTERM_RESPONSE_HEADER_TIMEOUT` (streaming response headers, default `90s`), `PWNTERM_STREAM_IDLE_TIMEOUT` (max inactivity between stream body reads, default `90s`), `PWNTERM_STREAM_TIMEOUT` (streaming request total, default `10m`). A stalled stream fails as a retryable interruption instead of holding the run; set a larger value for unusually slow providers. Zero/invalid env values fall back to the defaults.
 - **`compact_now`**: set `true` to compact older conversation turns immediately as part of an `update`; `{"action":"compact"}` does the same without other changes.
 
 ```json
