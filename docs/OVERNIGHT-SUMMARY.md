@@ -212,11 +212,41 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
 - Details and remaining work:
   [TRACE-DRIVEN-CONCURRENCY-V3.16.md](TRACE-DRIVEN-CONCURRENCY-V3.16.md).
 
+### v3.17.0 release verification
+
+- Feature commit `16c6af2`; release commit/tag `8d3047f`; release workflow
+  `53118581876` success (test, race, lint, Web UI, all platform binaries,
+  GitHub release, npm, Homebrew). GitHub release published
+  `2027-01-01T09:37:58Z`; npm/Homebrew `3.17.0`; assets linux-amd64
+  `7ba41e7b…4e1b`, Web bundle `f16be70c…23e`; deployed to the server with
+  DB/binary backups; health/TLS/services verified.
+- Live reproduction on v3.16.3: 6 concurrent PWN-25 runs, 1 content_filter
+  refusal (no summary), 2 external-timeout interruptions whose cumulative
+  provider time was 1,419/1,415 s of 1,500 s (single calls up to 353 s), 3
+  success. Root check showed workspace/selfbi still 405 `Punish-Loc: keepper`
+  >8 h after the main wave with zero traffic in the preceding hour.
+- v3.17.0 changes: bounded tool-less neutral `content_filter` closeout from the
+  live board/Engagement Memory snapshot with result/usage/event audit and
+  deterministic fallback; persistent 24 h root-path WAF history + 456 WAF
+  blocks in the shared WAF-pressure signal (cleared by a clean root baseline).
+- Pre-release dev-binary live test: 3/3 content_filter runs produced closeout
+  handoffs (1,416 / 2,019 / 2,152 chars; one closeout request tools=none,
+  2,048 prompt / 895 output tokens) without continuing probes.
+- Official v3.17.0 post-deploy validation: persistent-WAF 4/4 runs succeeded
+  with turn-1 tails 6,808/7,196 chars, each sent exactly one root baseline
+  (405), cited persistent 24 h history and stopped probing; PWN-25 6-run wave
+  had 4 success + 2 provider-latency interruptions (up to 383.9 s in one call,
+  no retries), and a 4-run short wave had 3 success + 1 timeout, with no
+  content_filter re-triggered; the closeout path was live-validated on the
+  pre-release dev binary with the same query code.
+- Details/remaining work:
+  [CONTENT-FILTER-CLOSE-OUT-V3.17.md](CONTENT-FILTER-CLOSE-OUT-V3.17.md).
+
 ## Current server state
 
-- Release `v3.16.3` published: GitHub release, cross-platform binaries, Web UI bundle,
+- Release `v3.17.0` published: GitHub release, cross-platform binaries, Web UI bundle,
   npm package and Homebrew formula; server runs the official linux-amd64 asset.
-- `pwnterm` binary: `3.16.3`, `sha256 e421bfcc868e3c8ab4b2af428dd938ad962d7cd9d7a62cad3a92cd5f44ce4f69`; Web bundle `3.16.3`, `sha256 a69968b5c4156790c06d93cdc1444baf8926d24914095dbb643fb39513010d8f`.
+- `pwnterm` binary: `3.17.0`, `sha256 7ba41e7b2f76dafddb560983caa03fa336355e288bad5f67b9cc7017c3ed4e1b`; Web bundle `3.17.0`, `sha256 f16be70cc28a3c1e219b7fbadb7bfc150a177dd6482321dc546af6a1fa0dc23e`.
 - `/remote` daemon listens on `*:8787` with the original TLS certificate fingerprint.
 - `pwnterm-daemon`, `pwnterm-safety-watchdog`, `pwnterm-artex-labnet`: active.
 - `/remote` sessions survive daemon restarts via a persisted cookie secret;
@@ -242,6 +272,10 @@ high-impact findings. Out-of-scope CDN, API and OIDC hosts were blocked or not c
   duplicate GET/HEAD preflight reuse, `merge_findings` with evidence-link
   migration, terminal refusal subtype preservation and shared live WAF-pressure
   context; see [TRACE-DRIVEN-CONCURRENCY-V3.16.md](TRACE-DRIVEN-CONCURRENCY-V3.16.md).
+- v3.17.0 adds safe tool-less `content_filter` closeout handoff and persistent
+  24 h root-path WAF punishment history (including 456 blocks) to the shared
+  WAF-pressure context; see
+  [CONTENT-FILTER-CLOSE-OUT-V3.17.md](CONTENT-FILTER-CLOSE-OUT-V3.17.md).
 - SSH is key-only (`PasswordAuthentication no`, root `without-password`).
 - `safety.log`: no new alerts; no SRC queue is auto-started.
 
