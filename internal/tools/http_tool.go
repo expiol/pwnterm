@@ -181,7 +181,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 	// retests/state changes and skip all non-trivial request shapes.
 	if !input.ForceRetest && !explicitHeaders && !input.FollowRedirects &&
 		strings.TrimSpace(input.MutatorID) == "" && strings.TrimSpace(input.ProxyProfile) == "" &&
-		targetNode == "" && targetVia == "" && proxyRoute.IsDefault() && !haveProxyRoute {
+		targetNode == "" && targetVia == "" && proxyRoute.IsDefault() {
 		if recent, age, ok := recentDuplicateGET(ctx, t.set.service.Store(), taskID, method, rawURL, identityRole); ok {
 			return &types.ToolResult{Output: formatHTTPDuplicateReuse(*recent, age), ToolUseID: toolUseID(toolCtx)}, nil
 		}

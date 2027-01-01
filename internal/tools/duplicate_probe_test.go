@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,30 @@ import (
 	"github.com/expiol/pwnterm/internal/platform"
 	"github.com/expiol/pwnterm/internal/types"
 )
+
+// defaultRouteTestResolver mimics the live CLI host: a resolver is installed
+// and ResolveProxyRoute returns the default/global route (ProfileID="") with
+// ok=true. The duplicate preflight must still run in this common case.
+type defaultRouteTestResolver struct{}
+
+func (defaultRouteTestResolver) ResolveProxyRoute(ctx context.Context, req ProxyRouteRequest) (ProxyRoute, error) {
+	return ProxyRoute{Source: "global", TaskID: req.TaskID}, nil
+}
+
+func (defaultRouteTestResolver) DialProxyRoute(ctx context.Context, route ProxyRoute, targetForScope, addr string) (net.Conn, error) {
+	// The live host's resolver handles the default/global route by dialing the
+	// target directly; mirror that behavior for this test.
+	var d net.Dialer
+	return d.DialContext(ctx, "tcp", addr)
+}
+
+func (defaultRouteTestResolver) ProxyRouteEnv(ctx context.Context, route ProxyRoute, env []string) ([]string, error) {
+	return env, nil
+}
+
+func (defaultRouteTestResolver) BrowserProxyRoute(ctx context.Context, route ProxyRoute) (string, func(), error) {
+	return "", nil, nil
+}
 
 func callHTTPTool(t *testing.T, tool types.Tool, payload map[string]any) (string, error) {
 	t.Helper()
@@ -130,6 +155,39 @@ func TestHTTPRequestDuplicateGETPreflightReusesRecentTraffic(t *testing.T) {
 	}
 	if atomic.LoadInt32(hits) != 6 {
 		t.Fatalf("redacted URLs were deduped: hits=%d", atomic.LoadInt32(hits))
+	}
+}
+
+func TestHTTPDuplicatePreflightRunsWithDefaultProxyResolver(t *testing.T) {
+	old := currentProxyRouteResolver()
+	SetProxyRouteResolver(defaultRouteTestResolver{})
+	t.Cleanup(func() { SetProxyRouteResolver(old) })
+
+	srv, hits := newDuplicateTestServer(t)
+	service := newPlatformTestStore(t)
+	newDuplicateTestTask(t, service, "session-dup-proxy-default")
+	httpTool := findPlatformTool(t, service, "session-dup-proxy-default", toolHTTPRequest)
+	payload := map[string]any{"method": "GET", "url": srv.URL + "/default-route?ok=1"}
+
+	first, err := callHTTPTool(t, httpTool, payload)
+	if err != nil {
+		t.Fatalf("first http_request with default proxy resolver: %v", err)
+	}
+	if !strings.Contains(first, "duplicate-probe-body") || atomic.LoadInt32(hits) != 1 {
+		t.Fatalf("first request failed: hits=%d output=%s", atomic.LoadInt32(hits), first)
+	}
+	second, err := callHTTPTool(t, httpTool, payload)
+	if err != nil {
+		t.Fatalf("second http_request with default proxy resolver: %v", err)
+	}
+	if atomic.LoadInt32(hits) != 1 || !strings.Contains(second, "duplicate preflight") {
+		t.Fatalf("preflight was skipped with a default proxy resolver: hits=%d output=%s", atomic.LoadInt32(hits), second)
+	}
+	if _, err := callHTTPTool(t, httpTool, map[string]any{"method": "GET", "url": srv.URL + "/default-route?ok=1", "force_retest": true}); err != nil {
+		t.Fatalf("forced request with default proxy resolver: %v", err)
+	}
+	if atomic.LoadInt32(hits) != 2 {
+		t.Fatalf("force_retest with default resolver did not resend: hits=%d", atomic.LoadInt32(hits))
 	}
 }
 

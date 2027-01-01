@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.16.1] - 2027-01-01
+
+### Fixed
+
+- Duplicate GET/HEAD preflight was skipped whenever the CLI host installed a proxy-route resolver that returned the default/global route with `ok=true` (`haveProxyRoute=true`), which is the normal live-server configuration. The condition now keys only on the resolved route being default and on explicit proxy args, so the preflight runs in production. Added a regression test with a default-route resolver that mirrors the live host and verifies reuse plus `force_retest`.
+- Live v3.16.0 duplicate-gate validation caught this: four concurrent lab runs each re-sent their repeated `/%66lag` GET (12/12 calls returned new traffic IDs). Unit tests without a resolver had passed. v3.16.1 is the patched release; the v3.16.0 gate behavior is superseded.
+
 ## [3.16.0] - 2027-01-01
 
 ### Added
