@@ -158,7 +158,7 @@ type QueryEngineConfig struct {
 	// ActiveRoESummaryFunc returns whether an operator-ratified RoE is active for
 	// this run, its L1 prompt summary struct, andwhether the latest prompt exceeded RoE.
 	ActiveRoESummaryFunc func() (active bool, summary prompt.RoEPromptSummary)
-	// EnableRefusalRecovery activates M4 refusal classification & bounded strip_turn recovery.
+	// EnableRefusalRecovery activates M4 refusal classification, bounded strip_turn recovery, and the bounded safe content_filter closeout handoff.
 	EnableRefusalRecovery bool
 	MaxRefusalRecoveries  int
 }
@@ -1148,9 +1148,22 @@ func (e *QueryEngine) executeQueryLoop(ctx context.Context, output chan<- any) {
 					continue
 				}
 				if e.config.EnableRefusalRecovery || response.StopReason == "refusal" || response.StopReason == "content_filter" {
-					msg := e.createResultMessage(turnCount, response.StopReason)
+					resultTurns := turnCount
+					resultText := assistantText(response)
+					if verdict.Category == RefusalContentFilter && e.config.EnableRefusalRecovery {
+						closeoutText, attempted, ok := e.contentFilterCloseout(ctx, output, turnCount, response.StopReason)
+						if attempted {
+							resultTurns = turnCount + 1
+						}
+						if ok && strings.TrimSpace(closeoutText) != "" {
+							resultText = closeoutText
+						} else {
+							resultText = contentFilterCloseoutFallback
+						}
+					}
+					msg := e.createResultMessage(resultTurns, response.StopReason)
 					msg.Subtype = "refused"
-					msg.Result = assistantText(response)
+					msg.Result = resultText
 					output <- msg
 					return
 				}

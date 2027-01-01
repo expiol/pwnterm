@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.17.0] - 2027-01-01
+
+### Added
+
+- Safe `content_filter` closeout: when the provider stops a turn with `content_filter` and refusal recovery is enabled, the engine makes at most one tool-less, neutral handoff request built only from the live Situation Board / Engagement Memory snapshot. It never resumes testing or emits payloads; the final `refused` result carries the handoff summary, normal usage/cost/trace are recorded, and the closeout assistant message is recorded for last-run handoff. If the snapshot is empty or the closeout is filtered/fails, a deterministic fallback notice is returned instead of an empty result.
+- Persistent 24 h root-path WAF punishment history in the Shared Task WAF Pressure signal. When the latest usable root response is still a WAF block and no clean root baseline followed, the context shows the likely persistent egress-IP ban even after the 10-minute pressure window goes quiet; a clean root response clears it. Custom 456 WAF blocks are counted alongside 403/405/429.
+- Tests for content_filter closeout (minimal fresh context, no tools, no leaked attack transcript, usage/event audit, fallback without retry loop) and persistent WAF history/render.
+
+### Changed
+
+- Shared WAF pressure counts and guidance now include 456 custom WAF blocks; quiet recent traffic no longer hides a long-lived full-site punishment recorded in the last 24 h.
+
+### Verification
+
+- Live pre-release dev binary on PWN-25 (`devcf-itsms-05-upload`): provider `content_filter` at turn 6 / 62.4 s; closeout request had `tools=none`, one user message, 2,048 prompt / 895 output tokens; result `refused` with a 2,033-char handoff citing `fnd_27122c2c8337`, evidence IDs and next steps; events `refusal`, `refusal_closeout`, `refusal_closeout_result`; no further probes.
+- Live target check before release: workspace and selfbi roots still returned Tengine `405 Punish-Loc: keepper` more than 8 h after the main wave, so the 10-minute window alone was insufficient; persistent history covers this quiet-ban case.
+- Local gates: full Go tests, `go vet`, `golangci-lint`, and package race tests pass.
+
 ## [3.16.3] - 2027-01-01
 
 ### Fixed

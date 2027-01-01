@@ -21,6 +21,9 @@ func TestShouldRenderWAFPressureUsesPunishOrBlockStorm(t *testing.T) {
 	if !shouldRenderWAFPressure(platform.TrafficPressureSummary{Total: 20, Blockish: 12, BlockishPercent: 60}) {
 		t.Fatal("60% blockish storm should render")
 	}
+	if !shouldRenderWAFPressure(platform.TrafficPressureSummary{PersistentRootBlock: true}) {
+		t.Fatal("persistent root block must render even when recent traffic is quiet")
+	}
 }
 
 func TestRenderWAFPressureSectionSharesSignalAndAdvice(t *testing.T) {
@@ -41,6 +44,25 @@ func TestRenderWAFPressureSectionSharesSignalAndAdvice(t *testing.T) {
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("pressure section missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestRenderWAFPressureIncludesPersistentHistoryWhenQuiet(t *testing.T) {
+	p := platform.TrafficPressureSummary{
+		HistoryWindow: 24 * time.Hour, PersistentRootBlock: true, LastRootBlockAge: 8*time.Hour + 12*time.Minute,
+	}
+	out := renderWAFPressureSection(p)
+	for _, want := range []string{
+		"Shared Task WAF Pressure",
+		"Persistent WAF history (last 24h0m0s)",
+		"most recent root-path response is still a WAF block",
+		"8h12m0s ago",
+		"a quiet window is not evidence",
+		"force_retest",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("persistent pressure section missing %q:\n%s", want, out)
 		}
 	}
 }

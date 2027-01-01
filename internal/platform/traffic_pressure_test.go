@@ -43,3 +43,54 @@ func TestTrafficPressureSummaryCountsRecentBlocksAcrossTask(t *testing.T) {
 		t.Fatalf("last block age = %s, want about 10s", summary.LastBlockAge)
 	}
 }
+
+func TestTrafficWAFHistoryPersistsAcrossQuietWindowUntilCleanRoot(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	task, err := store.CreateTask(ctx, CreateTaskInput{Goal: "waf history"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	add := func(status int, path, headers string, age time.Duration) {
+		t.Helper()
+		if _, err := store.AddTraffic(ctx, Traffic{
+			TaskID: task.ID, Method: "GET", URL: "https://example.test" + path, Host: "example.test", Path: path,
+			StatusCode: status, ResponseHeaders: headers, CreatedAt: now.Add(-age),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(405, "/", "Server: Tengine\nPunish-Loc: keepper\n", 8*time.Hour)
+	persistent, age, err := store.TrafficWAFHistory(ctx, task.ID, now.Add(-24*time.Hour), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !persistent {
+		t.Fatal("expected persistent root WAF block 8h ago with no clean root since")
+	}
+	if age < 7*time.Hour+55*time.Minute || age > 8*time.Hour+5*time.Minute {
+		t.Fatalf("last block age = %s, want about 8h", age)
+	}
+	// A clean root baseline clears the persistent state even after the 10-minute
+	// pressure window has gone quiet.
+	add(302, "/", "Location: /login\n", 1*time.Minute)
+	persistent, age, err = store.TrafficWAFHistory(ctx, task.ID, now.Add(-24*time.Hour), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persistent || age != 0 {
+		t.Fatalf("clean root should clear persistent state: persistent=%v age=%s", persistent, age)
+	}
+	// Blocks older than the lookback window are ignored.
+	task2, _ := store.CreateTask(ctx, CreateTaskInput{Goal: "waf history old"})
+	if _, err := store.AddTraffic(ctx, Traffic{
+		TaskID: task2.ID, Method: "GET", URL: "https://example.test/", Host: "example.test", Path: "/",
+		StatusCode: 405, ResponseHeaders: "Punish-Loc: keepper\n", CreatedAt: now.Add(-25 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if persistent, _, _ := store.TrafficWAFHistory(ctx, task2.ID, now.Add(-24*time.Hour), now); persistent {
+		t.Fatal("block outside 24h history window must not be persistent")
+	}
+}
