@@ -749,6 +749,12 @@ func candidateOracleNextStep(finding platform.Finding) string {
 	} else {
 		step += "; record the finding url first because run_oracle requires a url matching finding.URL"
 	}
+	redirectContext := strings.ToLower(strings.Join([]string{finding.Title, finding.Category, finding.Description}, " "))
+	if strings.Contains(redirectContext, "redirect") || strings.Contains(redirectContext, "url reflection") ||
+		strings.Contains(redirectContext, "url injection") || strings.Contains(redirectContext, "refresh_info") ||
+		strings.Contains(redirectContext, "navigation sink") {
+		step += `; for an open-redirect/URL-reflection candidate, oracle="open-redirect" verifies the attacker-controlled marker in a Location/Refresh header, meta refresh, or HTML/JS/JSON navigation sink (for example refresh_info.url); pass the crafted attack URL as url, a benign same-endpoint URL as control_url (or omit it to strip query/fragment), and the attacker-controlled target string as marker (the marker URL is never dialed or followed)`
+	}
 	step += "). Candidate findings never enter confirmed from evidence alone; only deterministic_rule/operator verification via evidence_verifications promotes them."
 	return step
 }

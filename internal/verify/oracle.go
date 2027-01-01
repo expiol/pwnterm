@@ -103,6 +103,8 @@ func Run(ctx context.Context, in Input, prober Prober, opts ...Option) (Receipt,
 		verdict, assertions = evaluateBooleanDiff(norm, outcomes)
 	case OracleTimingDiff:
 		verdict, assertions = evaluateTimingDiff(norm, outcomes)
+	case OracleOpenRedirect:
+		verdict, assertions = evaluateOpenRedirect(norm, outcomes)
 	default:
 		return Receipt{}, fmt.Errorf("unsupported oracle %q", norm.Oracle)
 	}
@@ -135,6 +137,7 @@ func Run(ctx context.Context, in Input, prober Prober, opts ...Option) (Receipt,
 			ExpectedDelayMS:  norm.ExpectedDelayMS,
 			SamplePairs:      norm.SamplePairs,
 			InteractionID:    norm.InteractionID,
+			Marker:           norm.Marker,
 		},
 	}
 	if negativeControl != nil {
@@ -150,7 +153,7 @@ func Run(ctx context.Context, in Input, prober Prober, opts ...Option) (Receipt,
 func IsPositiveVerdict(oracleID, verdict string) bool {
 	switch oracleID {
 	case OracleBolaDiff, OracleUnauthExposure, OracleOASTCallback,
-		OracleBflaWrite, OracleBooleanDiff, OracleTimingDiff:
+		OracleBflaWrite, OracleBooleanDiff, OracleTimingDiff, OracleOpenRedirect:
 		return verdict == VerdictVulnerable
 	case OracleAuthBoundary:
 		return verdict == VerdictBoundaryEnforced
@@ -172,6 +175,8 @@ func NegativeControlRequestID(oracleID string) string {
 		return "diff_nc"
 	case OracleTimingDiff:
 		return "timing_nc"
+	case OracleOpenRedirect:
+		return "redirect_nc"
 	}
 	return ""
 }
@@ -261,6 +266,9 @@ func buildPlan(in Input, nonce string) ([]ProbeSpec, *NegativeControl, error) {
 
 	case OracleTimingDiff:
 		specs, nc := buildTimingDiffPlan(in, ncURL, nonce)
+		return specs, nc, nil
+	case OracleOpenRedirect:
+		specs, nc := buildOpenRedirectPlan(in, ncURL, nonce)
 		return specs, nc, nil
 	}
 	return nil, nil, fmt.Errorf("unsupported oracle %q", in.Oracle)

@@ -26,7 +26,7 @@ const ToolSearchName = "ToolSearch"
 // recon: load Skill through ToolSearch, then call it with one of the playbook
 // names from its listing. Its byte cost is part of the untriggered prompt
 // budget asserted in bughunt_playbooks_test.go.
-const playbookToolSearchHint = ` For PwnTerm skill playbooks (bug-hunt: BOLA/IDOR, auth-boundary, SSRF, SQLi, XSS, upload/path, JWT, GraphQL, race, backup, LLM/prompt injection, AD Kerberos/ADCS, Linux privesc, Cloud/K8s IAM), search "skill" to load the Skill tool, then call it with the skill name.`
+const playbookToolSearchHint = ` For PwnTerm skill playbooks (bug-hunt: BOLA/IDOR, auth-boundary, open redirect/URL reflection, SSRF, SQLi, XSS, upload/path, JWT, GraphQL, race, backup, LLM/prompt injection, AD Kerberos/ADCS, Linux privesc, Cloud/K8s IAM), search "skill" to load the Skill tool, then call it with the skill name.`
 
 const descToolSearch = `Load specialized deferred tools on demand before calling them (loaded schemas stay active for this session). Covers HTTP & protocol probes (http_request, raw_http_request, http_race_probe, request_mutator incl. built-in waf_bypass transforms, ws_probe, oast_allocate, oast_poll), authz/session/graph (upsert_identity, identity_session, traffic_search with traffic_id detail, traffic_replay_matrix, id_flow_graph, run_oracle, attack_paths, propose_hypothesis, update_hypothesis, list_hypotheses), recon/audit/intel (js_recon, openapi_diff, code_route_recon, vuln_intel, ad_triage, cloud_audit, bin_triage, sync_recon), findings/evidence/sessions (report_finding, merge_findings, record_evidence, record_fact, record_retest, list_findings, read_artifact_slice, session_open, session_send, manage_criteria, memory_note, record_graph_edge, TaskGet, TaskList, TaskKill, EnterPlanMode), plus tool_catalog, tool_install, plugin_install and MCP tools.`
 
@@ -513,7 +513,7 @@ var toolSearchAliases = map[string][]string{
 	"propose_roe":           {"roe", "rules", "engagement", "scope", "window", "authorization", "policy", "propose"},
 	"manage_criteria":       {"criteria", "criterion", "objective", "goal", "gate", "verify", "checklist", "milestone"},
 	"record_evidence":       {"evidence", "proof", "artifact", "traffic", "sha256", "bundle", "verify"},
-	"run_oracle":            {"oracle", "oracles", "verify", "bola", "idor", "unauth", "bfla", "boolean-diff", "timing-diff", "oast-callback", "deterministic"},
+	"run_oracle":            {"oracle", "oracles", "verify", "bola", "idor", "unauth", "bfla", "boolean-diff", "timing-diff", "oast-callback", "open-redirect", "open redirect", "redirect", "url reflection", "reflection", "location", "refresh_info", "deterministic"},
 	"sync_recon":            {"recon", "httpx", "nuclei", "naabu", "subfinder", "nmap", "ingest", "import", "scanner", "assets", "openapi", "swagger", "endpoint", "graphql", "grpc", "proto", "introspection"},
 	"ws_probe":              {"websocket", "ws", "wss", "sse", "event-stream", "cswsh", "realtime", "socket", "stream"},
 	"code_route_recon":      {"sast", "whitebox", "source", "route", "routes", "controller", "middleware", "spring", "fastapi", "flask", "express", "nextjs", "gin", "laravel"},

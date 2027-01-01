@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.19.0] - 2027-01-01
+
+### Added
+
+- Deterministic `open-redirect` oracle (`oracle:open-redirect:v1`): paired attack/control probes plus a random negative-control path verify that a caller-controlled marker reaches a navigation sink — `Location`/`Refresh` headers, `meta http-equiv=refresh`, or HTML/JS/JSON URL fields and navigation contexts such as `refresh_info.url`, `window.location`, `href`, `next`, `returnUrl`, form actions and callback URLs. The marker is any single-line URL-like string (absolute http(s), `javascript:`, `data:`, protocol-relative `//host/path`, relative path or same-host URL); any HTTP method with optional body/content-type is accepted; `control_url` is optional and defaults to the attack URL with query/fragment stripped. A positive verdict records oracle evidence, trusted deterministic verification and promotes the candidate finding to confirmed. The oracle never follows or dials the marker URL — only the in-scope attack/control and negative-control URLs are requested.
+- New built-in `bughunt-open-redirect` playbook (priority 13, original MIT) auto-loads for open-redirect / SSO / OIDC / callback / state / refresh_info / returnUrl / URL-reflection intents. It teaches structured token decode→field enumeration→single-variable mutation→sink differential with no-parameter/benign/attacker three-sample controls, distinguishes automatic navigation from clickable refresh/link injection, maps OAuth/OIDC flow impact, and encourages recording the candidate and running the oracle early before broad sweeps.
+- `run_oracle` schema/description and ToolSearch keywords now expose `open-redirect`; `report_finding` candidate next-step guidance includes the open-redirect oracle parameters (`url`=crafted attack URL, `control_url`=benign same-endpoint URL, `marker`=attacker-controlled target) when the finding context is redirect/URL-reflection related.
+- Tests: verify unit tests for Location-header positive + trusted receipt/platform validation, HTML `refresh_info.url` sink positive, plain error echo insufficient, control-also-reflects insufficient, loose marker/method/control validation; tools E2E tests for HTML sink candidate→confirmed with exactly 3 in-scope dials, out-of-scope `Location` observed without dialing the marker host, and plain echo staying candidate; playbook routing/priority/trigger tests.
+
+### Changed
+
+- This round adds offensive capability and observation only: no new stop/WAF/rate-limit/budget/approval restrictions and no change to existing scope/RoE enforcement. All marker/method/encoding/sink choices remain model-driven; the oracle is a trusted verification option, not a required path.
+- ARTEX trace review errata recorded in [docs/BENCH-V318-ARTEX.md](docs/BENCH-V318-ARTEX.md): the lab `/%66lag` was reused from a cross-task ARTEX asset, its 2,796 404s happened mostly after the flag was already retrieved, ARTEX itsms task9 read old task8 traffic, and workspace task10's 72×200 were SPA fallback/static resources with zero requests to the 85 JS-derived URL templates. Full capability analysis: [docs/ARTEX-CYBER-CAPABILITY-V3.19.md](docs/ARTEX-CYBER-CAPABILITY-V3.19.md).
+
+### Verification
+
+- Local gates: `go test ./... -count=1` all packages pass; `go test -race` on verify/tools/platform oracle and playbook tests passes; `go vet` clean; `golangci-lint` 0 issues; Web UI typecheck/169 tests/build pass.
+- Live E2E with dev `3.19.0-dev` on itsms (task `tsk_5e8dc954cb99`, run `run_b35d3ff191e5`, env header/idle 90 s, stream total 120 s, agent retries 2): `bughunt-open-redirect` auto-loaded (`active_skills`), model decoded unsigned Base64-JSON `state`, compared no-param/benign/attacker samples, recorded proof+controls, reported candidate `fnd_436da656db68` (medium click-triggered open redirect via `refresh_info.url`), called `run_oracle{"oracle":"open-redirect","url":...,"control_url":...,"marker":"https://attacker.invalid/r-7f3a91"}`, received verdict `vulnerable` (all assertions passing), and the finding was promoted to **confirmed** via `ver_c3b5ef966b2b` / `oracle:open-redirect:v1`; result `success` in **314.1 s**, 12 turns, 13 LLM all ok/0 retry, 8 HTTP probes, 23 tool calls, 627,257 input / 339,712 cache (54.2%) / 10,466 output / 3,380 reasoning, ¥0.3362; `run_finished=completed/verified`; evidence `evd_e24f074cfcf6` + controls `evd_63af1c57711a`/`evd_7ddc21bd7c81`; facts `nod_18569e46256a`/`nod_9dc88763023a`/`nod_36c176a327e2`; summary 3,985 chars.
+- E2E after the v3.18.0 timeout fix (for comparison): dev itsms 249.3 s success/candidate; official itsms #1 565.7 s success/low candidate; official lab 98.7 s success with high candidate promoted by `unauth-exposure` oracle; official itsms #2 (task `tsk_ed7405c66ca2`, run `run_29fcf7c4fafa`) was externally interrupted at 599.7 s after the new 90 s response-header timeout fired (`http2: timeout awaiting response headers`), an agent retry started, and the next streamed response consumed the remaining budget — confirming the header timeout works live while documenting the residual late-slow-generation/run-timebox risk.
+
 ## [3.18.0] - 2027-01-01
 
 ### Added

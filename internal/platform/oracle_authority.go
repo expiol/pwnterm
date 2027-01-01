@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -40,8 +41,16 @@ const (
 	OracleBflaWrite      = "bfla-write"
 	OracleBooleanDiff    = "boolean-diff"
 	OracleTimingDiff     = "timing-diff"
+	OracleOpenRedirect   = "open-redirect"
 
 	OracleReceiptVersion = 1
+
+	// maxOpenRedirectMarkerLen bounds the attacker-controlled marker string
+	// recorded in an open-redirect receipt. The marker is not restricted by
+	// scheme/host: relative, protocol-relative, javascript:/data: and same-host
+	// markers are all valid navigation targets; only pathological size and line
+	// breaks are rejected.
+	maxOpenRedirectMarkerLen = 8192
 )
 
 // Oracle verdicts. Vulnerability oracles emit vulnerable|insufficient; the
@@ -71,6 +80,7 @@ func BuiltinOracleIDs() []string {
 		OracleBflaWrite,
 		OracleBooleanDiff,
 		OracleTimingDiff,
+		OracleOpenRedirect,
 	}
 }
 
@@ -91,6 +101,7 @@ func OracleMethodWhitelist() []string {
 		OracleMethod(OracleBflaWrite),
 		OracleMethod(OracleBooleanDiff),
 		OracleMethod(OracleTimingDiff),
+		OracleMethod(OracleOpenRedirect),
 	}
 }
 
@@ -111,6 +122,8 @@ func oracleIDFromTrustedMethod(method string) (string, bool) {
 		return OracleBooleanDiff, true
 	case OracleMethod(OracleTimingDiff):
 		return OracleTimingDiff, true
+	case OracleMethod(OracleOpenRedirect):
+		return OracleOpenRedirect, true
 	}
 	return "", false
 }
@@ -119,7 +132,7 @@ func oracleIDFromTrustedMethod(method string) (string, bool) {
 // oracle and whether that verdict is a positive (claim established) verdict.
 func oracleVerdictAllowed(oracleID, verdict string) (allowed, positive bool) {
 	switch oracleID {
-	case OracleBolaDiff, OracleUnauthExposure, OracleOASTCallback, OracleBflaWrite, OracleBooleanDiff, OracleTimingDiff:
+	case OracleBolaDiff, OracleUnauthExposure, OracleOASTCallback, OracleBflaWrite, OracleBooleanDiff, OracleTimingDiff, OracleOpenRedirect:
 		switch verdict {
 		case OracleVerdictVulnerable:
 			return true, true
@@ -212,6 +225,7 @@ type oracleReceiptParams struct {
 	ExpectedDelayMS  int                `json:"expected_delay_ms,omitempty"`
 	SamplePairs      int                `json:"sample_pairs,omitempty"`
 	InteractionID    string             `json:"interactionId,omitempty"`
+	Marker           string             `json:"marker,omitempty"`
 }
 
 // parseOracleReceipt decodes the strict oracle receipt JSON (unknown fields and
@@ -268,6 +282,8 @@ func expectedOracleNegativeControlID(oracleID string) string {
 		return "diff_nc"
 	case OracleTimingDiff:
 		return "timing_nc"
+	case OracleOpenRedirect:
+		return "redirect_nc"
 	}
 	return ""
 }
@@ -284,6 +300,8 @@ func oracleFirstRequestID(oracleID string) string {
 		return "true_1"
 	case OracleTimingDiff:
 		return "base_1"
+	case OracleOpenRedirect:
+		return "attack"
 	}
 	return ""
 }
@@ -420,6 +438,13 @@ func validateOracleReceiptShape(oracleID string, r *oracleReceipt, positive bool
 		default:
 			return fmt.Errorf("method %q is not supported for %s", r.Method, oracleID)
 		}
+	case OracleOpenRedirect:
+		switch method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions,
+			http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		default:
+			return fmt.Errorf("method %q is not supported for open-redirect (want GET, HEAD, OPTIONS, POST, PUT, PATCH or DELETE)", r.Method)
+		}
 	default:
 		switch method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
@@ -431,9 +456,24 @@ func validateOracleReceiptShape(oracleID string, r *oracleReceipt, positive bool
 		return fmt.Errorf("url must be an absolute http(s) URL")
 	}
 	switch oracleID {
-	case OracleBolaDiff, OracleUnauthExposure, OracleBflaWrite, OracleBooleanDiff, OracleTimingDiff:
+	case OracleBolaDiff, OracleUnauthExposure, OracleBflaWrite, OracleBooleanDiff, OracleTimingDiff, OracleOpenRedirect:
 		if strings.TrimSpace(r.FindingID) == "" {
 			return fmt.Errorf("is missing the findingId required for %s receipts", oracleID)
+		}
+	}
+	if oracleID == OracleOpenRedirect {
+		marker := strings.TrimSpace(r.Params.Marker)
+		if marker == "" {
+			return fmt.Errorf("is missing params.marker required for open-redirect receipts")
+		}
+		if len(marker) > maxOpenRedirectMarkerLen {
+			return fmt.Errorf("params.marker exceeds the %d character marker limit", maxOpenRedirectMarkerLen)
+		}
+		if strings.ContainsAny(marker, "\r\n") {
+			return fmt.Errorf("params.marker must not contain line breaks")
+		}
+		if _, perr := url.Parse(marker); perr != nil {
+			return fmt.Errorf("params.marker is not a parseable URL-like string: %w", perr)
 		}
 	}
 	minRequests := map[string]int{
@@ -443,6 +483,7 @@ func validateOracleReceiptShape(oracleID string, r *oracleReceipt, positive bool
 		OracleBflaWrite:      3,
 		OracleBooleanDiff:    7,
 		OracleTimingDiff:     9,
+		OracleOpenRedirect:   3,
 	}[oracleID]
 	if len(r.Requests) < minRequests {
 		return fmt.Errorf("has %d recorded probes, want at least %d", len(r.Requests), minRequests)

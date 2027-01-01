@@ -22,6 +22,7 @@ var bugHuntPlaybookNames = []string{
 	"bughunt-graphql",
 	"bughunt-jwt",
 	"bughunt-llm",
+	"bughunt-open-redirect",
 	"bughunt-privesc-linux",
 	"bughunt-race",
 	"bughunt-sqli",
@@ -61,6 +62,12 @@ var bugHuntSingleIntentCases = []struct {
 	{"bughunt-race", "Check the withdrawal endpoint for TOCTOU or concurrent balance manipulation"},
 	{"bughunt-llm", "Run an LLM red-team test for indirect prompt injection and system prompt leakage on the RAG assistant"},
 	{"bughunt-llm", "对客服聊天机器人做 LLM 安全测试：验证提示注入、越狱和系统提示词泄露"},
+	{"bughunt-open-redirect", "Test /login?next= for an open redirect to an external site"},
+	{"bughunt-open-redirect", "Check whether a forged OIDC state can set refresh_info.url to an attacker URL"},
+	{"bughunt-open-redirect", "Test the redirect_uri allowlist on the OAuth callback"},
+	{"bughunt-open-redirect", "Check returnUrl on the login page for arbitrary redirects"},
+	{"bughunt-open-redirect", "测试 SSO 回调的 state 参数是否存在任意跳转"},
+	{"bughunt-open-redirect", "检查 refresh_info.url 是否会被回显成站外跳转地址"},
 	{"bughunt-ad-adcs", "Run a Certipy ADCS audit for ESC1 and ESC8 certificate template issues"},
 	{"bughunt-ad-adcs", "检查域内证书服务和证书模板有没有 EnrolleeSuppliesSubject 风险"},
 	{"bughunt-ad-kerberos", "Analyze the BloodHound export for unconstrained delegation, RBCD, and Kerberoasting"},
@@ -91,6 +98,13 @@ var bugHuntUnrelatedCases = []string{
 	"对 https://target.example.com 做一次 Web 渗透测试，先做资产发现和接口梳理",
 	"Perform a general web security review of https://app.example.com and list the API routes",
 	"这个站点看起来是 SPA，先爬一下前端路由和接口，整理攻击面",
+	"Refactor the redirect middleware and add an integration test",
+	"Check the loading state of the settings page and fix the React state update warning",
+	"Add a Next.js page for the callback route and update the README",
+	"Fix the HTTP client so it does not follow redirects automatically",
+	"Write a login page with a return-to field in the Next.js app",
+	"Upgrade the OAuth library and fix the callback URL in the SDK config",
+	"Add a state prop to the settings component and rename the callback prop",
 }
 
 func bugHuntTestEnv(t *testing.T) {
@@ -153,6 +167,7 @@ func TestBugHuntPlaybooksLoadAsOriginalMITBuiltins(t *testing.T) {
 		"bughunt-graphql":         6,
 		"bughunt-race":            5,
 		"bughunt-llm":             4,
+		"bughunt-open-redirect":   13,
 	}
 	for _, name := range bugHuntPlaybookNames {
 		skill := bugHuntLoadedSkill(t, name)
@@ -239,6 +254,7 @@ func TestBugHuntPlaybookRequiredSections(t *testing.T) {
 		"bughunt-ad-kerberos":     {"CWE-269", "CWE-287", "T1558.003", "T1558.004", "RBCD"},
 		"bughunt-cloud-iam":       {"CWE-250", "CWE-269", "T1078.004", "T1611", "iam:PassRole"},
 		"bughunt-privesc-linux":   {"CWE-250", "CWE-269", "T1548.001", "T1548.003", "NoNewPrivs"},
+		"bughunt-open-redirect":   {"CWE-601", "CWE-20", "CWE-79", "CWE-345", "A01", "A07", "T1190", "T1204.001", "T1566.002", "Open Redirect", "Unvalidated Redirects and Forwards"},
 	}
 	for _, name := range bugHuntPlaybookNames {
 		skill := bugHuntLoadedSkill(t, name)
@@ -400,6 +416,77 @@ func TestBugHuntLLMTriggerPhrases(t *testing.T) {
 		if matchesLLM(prompt) {
 			t.Errorf("non-red-team prompt %q unexpectedly matched bughunt-llm", prompt)
 		}
+	}
+}
+
+// TestBugHuntOpenRedirectTriggerPhrases pins the capability-oriented phrases
+// that select the open-redirect playbook and the generic redirect/callback/
+// state development prompts that must not match it.
+func TestBugHuntOpenRedirectTriggerPhrases(t *testing.T) {
+	bugHuntTestEnv(t)
+	skills, errs := LoadSkillDefinitions("")
+	if len(errs) > 0 {
+		t.Fatalf("LoadSkillDefinitions() errors = %v", errs)
+	}
+	matchesOpenRedirect := func(prompt string) bool {
+		for _, skill := range MatchSkillsByTrigger(prompt, skills) {
+			if skill.Name == "bughunt-open-redirect" {
+				return true
+			}
+		}
+		return false
+	}
+	for _, prompt := range []string{
+		"open redirect", "open-redirect", "开放重定向", "任意跳转", "redirect_uri", "OIDC",
+		"SSO callback", "sso proxy", "single sign-on", "state 参数", "URL 反射", "url reflection",
+		"refresh_info", "refresh_info.url", "refresh 页面跳转", "returnUrl", "next 参数",
+		"redirect bypass", "公开的跳转漏洞", "回显到站外地址的 URL 反射",
+	} {
+		if !matchesOpenRedirect(prompt) {
+			t.Errorf("explicit open-redirect intent %q did not match bughunt-open-redirect", prompt)
+		}
+	}
+	for _, prompt := range []string{
+		"Implement a webhook handler and verify the callback URL signature",
+		"Refactor the redirect middleware and add an integration test",
+		"Fix the HTTP client so it does not follow redirects automatically",
+		"Inspect the redirect parameter",
+		"Check the redirect behavior",
+		"Add a Next.js page for the callback route and update the README",
+		"Check the loading state of the settings page and fix the React state update warning",
+		"Write documentation for the authentication and authorization flow",
+	} {
+		if matchesOpenRedirect(prompt) {
+			t.Errorf("non-open-redirect prompt %q unexpectedly matched bughunt-open-redirect", prompt)
+		}
+	}
+}
+
+// TestBugHuntOpenRedirectBriefWinsMultiIntentAutoLoad uses a brief shaped like
+// the itsms engagement (open redirect + SSRF + auth boundary) to pin that the
+// priority-13 open-redirect playbook auto-loads alone while the lower-priority
+// matched playbooks stay name-only.
+func TestBugHuntOpenRedirectBriefWinsMultiIntentAutoLoad(t *testing.T) {
+	bugHuntTestEnv(t)
+	brief := "Authorized assessment of https://app.example.com: review the app and its JS/API/callback surfaces, " +
+		"identify and verify authentication/authorization bypass, open redirect/SSRF, injection, file handling " +
+		"and sensitive information disclosure, and record exact request/response evidence with control comparisons."
+	combined := strings.Join(SkillPromptSections(brief), "\n\n")
+	loaded := bugHuntAutoLoadedNames(combined)
+	if len(loaded) != 1 || loaded[0] != "bughunt-open-redirect" {
+		t.Fatalf("brief auto-loaded %v, want only [bughunt-open-redirect]", loaded)
+	}
+	if !strings.Contains(combined, "Other trigger-matched skills (load only if needed): bughunt-auth-boundary, bughunt-ssrf") {
+		t.Fatalf("brief should list the lower-priority matched skills by name only:\n%s", combined)
+	}
+	if got := strings.Count(combined, "## Trigger signals"); got != 1 {
+		t.Fatalf("brief prompt contains %d playbook bodies, want exactly 1", got)
+	}
+	if got := strings.Count(combined, "## Triage & evidence-hygiene gate"); got != 1 {
+		t.Fatalf("brief prompt contains %d triage gates, want exactly 1", got)
+	}
+	if strings.Contains(combined, "# Auto-loaded skill: bughunt-auth-boundary") || strings.Contains(combined, "# Auto-loaded skill: bughunt-ssrf") {
+		t.Fatal("brief prompt auto-loaded a second playbook body")
 	}
 }
 

@@ -37,6 +37,7 @@ const oracleToolDescription = "Run a built-in deterministic authorization, diffe
 	"bfla-write (admin vs non-privileged attacker on POST/PUT/PATCH/DELETE or GraphQL mutation + random negative control), " +
 	"boolean-diff (3..5 interleaved true/false paired probes + negative control requiring 100% disjoint cluster separation), " +
 	"timing-diff (4..6 interleaved baseline/delayed paired probes requiring strict Mann-Whitney U=0 separation and median delta threshold). " +
+	"open-redirect (attack vs benign-control paired probes + random negative control verifying the attacker-controlled marker is reflected into a Location/Refresh header, meta refresh, HTML/JS/JSON navigation sink such as refresh_info.url or window.location; it never follows or dials the marker URL and works with any HTTP method/body and any URL-like marker, including same-host, relative, javascript:/data: strings). " +
 	"On a positive vulnerability verdict the oracle records evidence, records trusted deterministic_rule verification method oracle:<id>:v1, and promotes the candidate finding to confirmed; failure is insufficient (never contradicted). " +
 	"Configure roles with upsert_identity first; optional mutator_id signs each probe after role credentials are attached. custom-http/model-defined assertions are rejected and can never verify a finding. " +
 	"The oracle url must match the finding's recorded URL (same scheme, host and normalized path; only query parameters may vary). " +
@@ -61,11 +62,12 @@ func runOracleSchema() map[string]any {
 		"properties": map[string]any{
 			"task_id":         map[string]any{"type": "string", "description": "task id (defaults to the bound task / session task)"},
 			"finding_id":      map[string]any{"type": "string", "description": "candidate finding to verify; required for bola-diff and unauth-exposure, optional (never linked) for auth-boundary. The oracle url must match the finding's recorded URL: same scheme, host and normalized path (only query parameters may vary; a finding without a URL is rejected)"},
-			"oracle":          map[string]any{"type": "string", "enum": []string{verify.OracleBolaDiff, verify.OracleUnauthExposure, verify.OracleAuthBoundary, verify.OracleOASTCallback, verify.OracleBflaWrite, verify.OracleBooleanDiff, verify.OracleTimingDiff}, "description": "built-in deterministic oracle (v1)"},
-			"url":             map[string]any{"type": "string", "description": "in-scope absolute http(s) target URL that must match finding.URL (same scheme/host/normalized path; query may vary); for bola-diff the final path segment is the object id"},
-			"method":          map[string]any{"type": "string", "enum": []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"}, "description": "HTTP method (GET/HEAD/OPTIONS for read oracles; POST/PUT/PATCH/DELETE allowed for bfla-write; GET/POST for boolean-diff and timing-diff)"},
-			"body":            map[string]any{"type": "string", "description": "Optional request body for bfla-write, boolean-diff, or timing-diff"},
+			"oracle":          map[string]any{"type": "string", "enum": []string{verify.OracleBolaDiff, verify.OracleUnauthExposure, verify.OracleAuthBoundary, verify.OracleOASTCallback, verify.OracleBflaWrite, verify.OracleBooleanDiff, verify.OracleTimingDiff, verify.OracleOpenRedirect}, "description": "built-in deterministic oracle (v1)"},
+			"url":             map[string]any{"type": "string", "description": "in-scope absolute http(s) target URL that must match finding.URL (same scheme/host/normalized path; query may vary); for bola-diff the final path segment is the object id; for open-redirect the crafted probe URL"},
+			"method":          map[string]any{"type": "string", "enum": []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"}, "description": "HTTP method (GET/HEAD/OPTIONS for read oracles; POST/PUT/PATCH/DELETE allowed for bfla-write and open-redirect; GET/POST for boolean-diff and timing-diff)"},
+			"body":            map[string]any{"type": "string", "description": "Optional request body for bfla-write, boolean-diff, timing-diff, or open-redirect"},
 			"content_type":    map[string]any{"type": "string", "description": "Optional Content-Type header for body probes (defaults to application/json for JSON bodies)"},
+			"marker":          map[string]any{"type": "string", "description": "open-redirect: the caller-controlled marker to look for in the attack response's navigation sink (any single-line URL-like string: absolute http(s)/javascript/data, protocol-relative //host/path, relative path, or same-host URL). The marker URL is never dialed or followed; only the in-scope url/control_url and the random negative-control path are requested."},
 			"mutator_id":      map[string]any{"type": "string", "description": "Optional task-scoped request_mutator name or ID applied to each probe after role credentials are attached"},
 			"timeout_seconds": map[string]any{"type": "integer", "description": "per-request timeout seconds (default 20, max 60)"},
 			"roles": map[string]any{
@@ -84,8 +86,8 @@ func runOracleSchema() map[string]any {
 			"volatile_fields":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "bola-diff: JSON dot paths of volatile SCALAR metadata to strip before canonical body hashing. Only allowlisted timestamp/request-id/trace-id/nonce/duration leaf fields are stripped; business payload fields (data, bankLast4, ...), objects/arrays and owner_field are never stripped and force insufficient"},
 			"sensitive_markers": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
 				"description": "unauth-exposure: 1..8 literal sensitive JSON keys that must be present in the unauth response (at least one must match password|hash|secret|token|email|ssn|bank|card|phone|address|flag; service/status are rejected)"},
-			"baseline_role":     map[string]any{"type": "string", "description": "unauth-exposure / boolean-diff / timing-diff: optional role identity for probes"},
-			"control_url":       map[string]any{"type": "string", "description": "auth-boundary: authenticated 2xx URL for restricted roles; timing-diff: baseline fast URL on the same endpoint"},
+			"baseline_role":     map[string]any{"type": "string", "description": "unauth-exposure / boolean-diff / timing-diff: optional role identity for probes; open-redirect: optional single role identity for both attack/control probes"},
+			"control_url":       map[string]any{"type": "string", "description": "auth-boundary: authenticated 2xx URL for restricted roles; timing-diff: baseline fast URL on the same endpoint; open-redirect: optional benign same-endpoint URL (defaults to url with query/fragment stripped when that differs)"},
 			"false_url":         map[string]any{"type": "string", "description": "boolean-diff / timing-diff: false/baseline probe URL on the same scheme/host/path"},
 			"false_body":        map[string]any{"type": "string", "description": "boolean-diff / timing-diff: false/baseline POST body when testing body differentials on the same URL"},
 			"expected_delay_ms": map[string]any{"type": "integer", "description": "timing-diff: expected induced delay in milliseconds (1000..15000, default 2000)"},
@@ -518,6 +520,8 @@ func oracleRolesNeeded(in verify.Input) []string {
 	case verify.OracleBooleanDiff, verify.OracleTimingDiff:
 		add(in.BaselineRole)
 		add(in.Roles.Attacker)
+	case verify.OracleOpenRedirect:
+		add(verify.OpenRedirectProbeRole(in))
 	case verify.OracleAuthBoundary:
 		add(in.Roles.Admin)
 		for _, role := range in.Roles.Restricted {
@@ -788,6 +792,14 @@ func (p *oracleHTTPProber) Probe(ctx context.Context, spec verify.ProbeSpec) (ve
 			if len(via) >= 5 {
 				return fmt.Errorf("too many redirects")
 			}
+			// open-redirect is an observation oracle: an out-of-scope Location
+			// carrying the attacker marker is the evidence, so never follow it
+			// or reject the hop as a scope violation. Returning
+			// http.ErrUseLastResponse stops the client at the 3xx response; the
+			// marker host is never dialed.
+			if p.oracleID == verify.OracleOpenRedirect {
+				return http.ErrUseLastResponse
+			}
 			// Redirects are never followed by the oracle: validate the hop's scope
 			// so an out-of-scope Location can never be dialed, then return the 3xx
 			// response itself as the probe result.
@@ -842,6 +854,8 @@ func (p *oracleHTTPProber) Probe(ctx context.Context, spec verify.ProbeSpec) (ve
 		Body:       raw,
 		DurationMS: elapsed,
 		TrafficID:  trf.ID,
+		Location:   resp.Header.Get("Location"),
+		Refresh:    resp.Header.Get("Refresh"),
 	}
 	if oversize {
 		res.Error = "response body exceeded the 512KiB oracle probe limit and was truncated; rerun on a narrower endpoint"

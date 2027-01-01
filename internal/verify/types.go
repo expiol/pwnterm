@@ -59,6 +59,7 @@ const (
 	OracleBflaWrite      = "bfla-write"
 	OracleBooleanDiff    = "boolean-diff"
 	OracleTimingDiff     = "timing-diff"
+	OracleOpenRedirect   = platform.OracleOpenRedirect
 
 	Version = platform.OracleReceiptVersion
 
@@ -120,6 +121,7 @@ type Input struct {
 	ExpectedDelayMS  int      `json:"expected_delay_ms,omitempty"`
 	SamplePairs      int      `json:"sample_pairs,omitempty"`
 	InteractionID    string   `json:"interaction_id,omitempty"`
+	Marker           string   `json:"marker,omitempty"`
 }
 
 // Assertion is one deterministic oracle check. Detail is safe to persist: it
@@ -176,6 +178,7 @@ type Params struct {
 	ExpectedDelayMS  int      `json:"expected_delay_ms,omitempty"`
 	SamplePairs      int      `json:"sample_pairs,omitempty"`
 	InteractionID    string   `json:"interactionId,omitempty"`
+	Marker           string   `json:"marker,omitempty"`
 }
 
 // OASTCallbackEvidence supplies verified out-of-band callback state from the
@@ -239,6 +242,15 @@ type ProbeResult struct {
 	DurationMS int64 `json:"durationMs,omitempty"`
 	TrafficID  string
 	Error      string
+	// Location and Refresh carry the response navigation headers observed by
+	// the Prober. They are deliberately NOT part of any JSON receipt: the
+	// open-redirect evaluator uses them to recognise header-based navigation
+	// sinks, while the receipt records only URL/status/body hashes and the
+	// boolean assertion outcome. Keeping them here avoids putting raw header
+	// values (which may carry tokens or attacker-controlled URLs) into
+	// persisted evidence.
+	Location string
+	Refresh  string
 }
 
 // Prober executes one live probe (real HTTP; no cached traffic).
@@ -605,6 +617,7 @@ func builtinOracleIDs() []string {
 		OracleBflaWrite,
 		OracleBooleanDiff,
 		OracleTimingDiff,
+		OracleOpenRedirect,
 	}
 }
 
@@ -634,13 +647,14 @@ func normalizeInput(in Input, allowWrites bool) (Input, error) {
 	out.ControlURL = strings.TrimSpace(out.ControlURL)
 	out.FalseURL = strings.TrimSpace(out.FalseURL)
 	out.InteractionID = strings.TrimSpace(out.InteractionID)
+	out.Marker = strings.TrimSpace(out.Marker)
 
 	if out.TaskID == "" {
 		return out, fmt.Errorf("task_id is required for an oracle receipt")
 	}
 	switch out.Oracle {
 	case OracleBolaDiff, OracleUnauthExposure, OracleAuthBoundary, OracleOASTCallback,
-		OracleBflaWrite, OracleBooleanDiff, OracleTimingDiff:
+		OracleBflaWrite, OracleBooleanDiff, OracleTimingDiff, OracleOpenRedirect:
 	default:
 		return out, fmt.Errorf("unsupported oracle %q (built-in v1 oracles: %s); custom-http and model-defined checks are not trusted oracles",
 			in.Oracle, strings.Join(builtinOracleIDs(), ", "))
@@ -690,6 +704,18 @@ func normalizeInput(in Input, allowWrites bool) (Input, error) {
 		}
 		if out.Method == http.MethodPost && out.ContentType == "" {
 			out.ContentType = defaultJSONContentType(out.Body, out.FalseBody)
+		}
+	case OracleOpenRedirect:
+		// open-redirect probes may use any read or write method and carry a
+		// body/content_type; the payload can live in query/path/header/body.
+		if out.Method == "" {
+			out.Method = http.MethodGet
+		}
+		if !allowedMethods[out.Method] && !writeMethods[out.Method] {
+			return out, fmt.Errorf("method %q is not allowed for open-redirect (want GET, HEAD, OPTIONS, POST, PUT, PATCH or DELETE)", in.Method)
+		}
+		if out.ContentType == "" {
+			out.ContentType = defaultJSONContentType(out.Body)
 		}
 	default:
 		if out.Method == "" {
@@ -812,6 +838,10 @@ func normalizeInput(in Input, allowWrites bool) (Input, error) {
 		}
 	case OracleTimingDiff:
 		if err := validateTimingDiffInput(&out); err != nil {
+			return out, err
+		}
+	case OracleOpenRedirect:
+		if err := validateOpenRedirectInput(&out); err != nil {
 			return out, err
 		}
 	}
