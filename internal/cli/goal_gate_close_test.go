@@ -119,6 +119,50 @@ func TestFinalizeRunResultPartialCriteriaIsPartial(t *testing.T) {
 	}
 }
 
+// A provider content_filter/refusal (or blocked/needs_operator) result is a
+// terminal outcome. It must not be rewritten to plain "partial" by the goal
+// gate: otherwise run history cannot distinguish a refused run from a run that
+// merely lacks verified evidence. Live v3.15 concurrency traces hit exactly
+// this: CLI subtype=refused while run_finished/DB subtype=partial.
+func TestFinalizeRunResultTerminalSubtypeSurvivesGoalGate(t *testing.T) {
+	cases := []struct {
+		subtype string
+		status  string
+	}{
+		{platform.ResultSubtypeRefused, platform.RunStatusRefused},
+		{platform.ResultSubtypeBlocked, platform.RunStatusBlocked},
+		{platform.ResultSubtypeNeedsOperator, platform.RunStatusNeedsOperator},
+	}
+	for _, tc := range cases {
+		t.Run(tc.subtype, func(t *testing.T) {
+			app := newGoalGateCLIApp(t)
+			ctx := context.Background()
+			task, err := app.platform.Store().CreateTask(ctx, platform.CreateTaskInput{Goal: "terminal subtype " + tc.subtype})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := app.bindTask(task.ID); err != nil {
+				t.Fatalf("bindTask: %v", err)
+			}
+			runID, err := app.ensureActiveRun(ctx)
+			if err != nil {
+				t.Fatalf("ensureActiveRun: %v", err)
+			}
+			app.finalizeRunResult(&query.ResultMessage{Type: "result", Subtype: tc.subtype})
+			run, err := app.platform.Store().GetRun(ctx, runID)
+			if err != nil {
+				t.Fatalf("GetRun: %v", err)
+			}
+			if run.Status != tc.status {
+				t.Fatalf("run status = %q, want %q", run.Status, tc.status)
+			}
+			if run.ResultSubtype != tc.subtype {
+				t.Fatalf("run subtype = %q, want %q", run.ResultSubtype, tc.subtype)
+			}
+		})
+	}
+}
+
 // All required criteria verified with trusted evidence still produces a
 // verified run.
 func TestFinalizeRunResultVerifiedCriteriaIsVerified(t *testing.T) {

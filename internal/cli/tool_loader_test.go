@@ -48,8 +48,8 @@ func TestVisibleSessionToolsUsesProgressiveLoading(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatalf("ConfigureEngagement: %v", err)
 	}
-	if got := len(app.activeSessionTools()); got != 77 {
-		t.Fatalf("available bound tools = %d, want 77 (includes run_oracle, search_worker_traces, oast/secops v1+v2+offline-triage primitives, plugin_search/plugin_install and tool_install)", got)
+	if got := len(app.activeSessionTools()); got != 78 {
+		t.Fatalf("available bound tools = %d, want 78 (includes run_oracle, search_worker_traces, oast/secops v1+v2+offline-triage primitives, plugin_search/plugin_install and tool_install)", got)
 	}
 	boundVisible := visibleNames()
 	if len(boundVisible) != 15 {

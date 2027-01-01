@@ -139,24 +139,80 @@ func (s *Store) MergeFindings(ctx context.Context, primaryID string, duplicateID
 		if _, err := tx.ExecContext(ctx, `UPDATE evidence SET finding_id = ? WHERE finding_id = ?`, primaryID, duplicateID); err != nil {
 			return Finding{}, merged, err
 		}
+		// report_finding binds evidence through evidence_links (the modern
+		// many-to-many table), not evidence.finding_id. Without reparenting
+		// those links the duplicate's proof stays attached to a hidden
+		// duplicate row after merge. Re-key links to the primary, dropping
+		// exact (evidence, relation) duplicates already present there.
+		linkRows, lerr := tx.QueryContext(ctx, `SELECT evidence_id, relation FROM evidence_links
+			WHERE target_kind = 'finding' AND target_id = ?`, duplicateID)
+		if lerr != nil {
+			return Finding{}, merged, lerr
+		}
+		type evidenceLinkKey struct{ evidenceID, relation string }
+		var links []evidenceLinkKey
+		for linkRows.Next() {
+			var item evidenceLinkKey
+			if err := linkRows.Scan(&item.evidenceID, &item.relation); err != nil {
+				_ = linkRows.Close()
+				return Finding{}, merged, err
+			}
+			links = append(links, item)
+		}
+		if err := linkRows.Err(); err != nil {
+			_ = linkRows.Close()
+			return Finding{}, merged, err
+		}
+		_ = linkRows.Close()
+		for _, link := range links {
+			var existing int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM evidence_links
+				WHERE evidence_id = ? AND target_kind = 'finding' AND target_id = ? AND relation = ?`,
+				link.evidenceID, primaryID, link.relation).Scan(&existing); err != nil {
+				return Finding{}, merged, err
+			}
+			if existing > 0 {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM evidence_links
+					WHERE evidence_id = ? AND target_kind = 'finding' AND target_id = ? AND relation = ?`,
+					link.evidenceID, duplicateID, link.relation); err != nil {
+					return Finding{}, merged, err
+				}
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE evidence_links SET target_id = ?
+				WHERE evidence_id = ? AND target_kind = 'finding' AND target_id = ? AND relation = ?`,
+				primaryID, link.evidenceID, duplicateID, link.relation); err != nil {
+				return Finding{}, merged, err
+			}
+		}
 		merged++
 	}
 	if err := tx.Commit(); err != nil {
 		return Finding{}, merged, err
 	}
 	if merged > 0 {
+		reparented := map[string]bool{}
 		if evRows, rerr := s.ReadDB().QueryContext(ctx, `SELECT id FROM evidence WHERE task_id = ? AND finding_id = ?`, primary.TaskID, primaryID); rerr == nil {
-			var reparented []string
 			for evRows.Next() {
 				var evID string
 				if evRows.Scan(&evID) == nil && strings.TrimSpace(evID) != "" {
-					reparented = append(reparented, evID)
+					reparented[evID] = true
 				}
 			}
 			_ = evRows.Close()
-			for _, evID := range reparented {
-				_ = s.SyncEvidenceDocument(ctx, primary.TaskID, evID)
+		}
+		if linkRows, lerr := s.ReadDB().QueryContext(ctx, `SELECT DISTINCT evidence_id FROM evidence_links
+			WHERE target_kind = 'finding' AND target_id = ?`, primaryID); lerr == nil {
+			for linkRows.Next() {
+				var evID string
+				if linkRows.Scan(&evID) == nil && strings.TrimSpace(evID) != "" {
+					reparented[evID] = true
+				}
 			}
+			_ = linkRows.Close()
+		}
+		for evID := range reparented {
+			_ = s.SyncEvidenceDocument(ctx, primary.TaskID, evID)
 		}
 		_, _ = s.RecordTopologyMutation(ctx, TopologyMutationEvent{
 			TaskID:  primary.TaskID,

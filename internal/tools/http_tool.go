@@ -72,6 +72,10 @@ func newHTTPRequestTool(set *platformToolset) *httpRequestTool {
 				"type":        "string",
 				"description": "Optional task-scoped request_mutator name or ID to sign/transform the request after role headers/cookies are attached.",
 			},
+			"force_retest": map[string]any{
+				"type":        "boolean",
+				"description": "Bypass the recent-duplicate GET/HEAD preflight and send a fresh request. Use only when the target state changed or a fresh confirmation/retest is explicitly needed; otherwise reuse the returned recent traffic_id.",
+			},
 		},
 		"required": []string{"url"},
 	}
@@ -94,6 +98,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		ProxyProfile    string            `json:"proxy_profile,omitempty"`
 		Role            string            `json:"role,omitempty"`
 		MutatorID       string            `json:"mutator_id,omitempty"`
+		ForceRetest     bool              `json:"force_retest,omitempty"`
 	}
 	if err := json.Unmarshal(args, &input); err != nil {
 		return nil, fmt.Errorf("invalid input: %w", err)
@@ -119,6 +124,7 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 		return nil, fmt.Errorf("target %q is outside the authorized scope (%s); call add_task_scope to request expansion",
 			parsed.Host, reason)
 	}
+	explicitHeaders := len(input.Headers) > 0
 	effectiveHeaders, identityRole, roleErr := t.applyHTTPRequestRole(ctx, taskID, input.Role, input.Headers)
 	if roleErr != nil {
 		return nil, roleErr
@@ -168,6 +174,17 @@ func (t *httpRequestTool) Call(ctx context.Context, args json.RawMessage, toolCt
 	}
 	if !proxyRoute.IsDefault() && (targetNode != "" || targetVia != "") {
 		return nil, fmt.Errorf("proxy_profile %q cannot be combined with node/via (node=%q via=%q); remote Fleet/drone proxy profiles are not supported in this slice", proxyRoute.ProfileID, targetNode, targetVia)
+	}
+	// Duplicate-probe preflight: concurrent runs frequently re-send the same
+	// unauth GET while one of them has just captured the exchange. Reuse the
+	// recent traffic instead of adding noise, but keep force_retest for real
+	// retests/state changes and skip all non-trivial request shapes.
+	if !input.ForceRetest && !explicitHeaders && !input.FollowRedirects &&
+		strings.TrimSpace(input.MutatorID) == "" && strings.TrimSpace(input.ProxyProfile) == "" &&
+		targetNode == "" && targetVia == "" && proxyRoute.IsDefault() && !haveProxyRoute {
+		if recent, age, ok := recentDuplicateGET(ctx, t.set.service.Store(), taskID, method, rawURL, identityRole); ok {
+			return &types.ToolResult{Output: formatHTTPDuplicateReuse(*recent, age), ToolUseID: toolUseID(toolCtx)}, nil
+		}
 	}
 
 	// Remote node execution path via FleetExecutor.

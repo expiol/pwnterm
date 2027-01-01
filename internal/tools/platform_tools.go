@@ -24,6 +24,7 @@ const (
 	toolReportFinding      = "report_finding"
 	toolInsertAssets       = "insert_assets"
 	toolListFindings       = "list_findings"
+	toolMergeFindings      = "merge_findings"
 	toolListAssets         = "list_assets"
 	toolRecordFact         = "record_fact"
 	toolGoalMet            = "goal_met"
@@ -93,6 +94,8 @@ func NewPlatformToolsForFleet(service *platform.Service, sessionID, boundTaskID 
 			"Insert or refresh assets (domains, IPs, URLs, services) discovered during the assessment. Deduplicated by (task,type,value).", insertAssetsSchema()), set: set},
 		&listFindingsTool{BaseTool: newReadOnlyPlatformBase(toolListFindings,
 			"List findings already recorded for the current task, optionally filtered by severity or status.", listSchema([]string{"severity", "status", "query"})), set: set},
+		&mergeFindingsTool{BaseTool: newPlatformBase(toolMergeFindings,
+			"Merge duplicate findings on the current task into one primary finding. Marks duplicate findings status=duplicate with merged_into=primary, moves legacy evidence and modern evidence_links to the primary, and records an audit topology event. Use only when you confirmed the findings share the same root cause/endpoint; prefer the older or confirmed finding as primary. Cross-task merges, fixed/false_positive mergers, and merging a confirmed finding into a candidate primary are rejected. The duplicate rows are retained for audit; merging is not a delete.", mergeFindingsSchema()), set: set},
 		&listAssetsTool{BaseTool: newReadOnlyPlatformBase(toolListAssets,
 			"List assets already recorded for the current task, optionally filtered by a search query.", listSchema([]string{"query"})), set: set},
 		newSearchWorkerTracesTool(set),
@@ -132,6 +135,22 @@ func listSchema(fields []string) map[string]any {
 	}
 	props["limit"] = map[string]any{"type": "integer", "description": "max rows (default 20, max 50)"}
 	return map[string]any{"type": "object", "properties": props}
+}
+
+func mergeFindingsSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"primary_finding_id": map[string]any{"type": "string", "description": "canonical finding to keep (prefer the older or already confirmed finding)"},
+			"duplicate_finding_ids": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "one or more same-task duplicate finding IDs to merge into the primary",
+			},
+		},
+		"required":             []string{"primary_finding_id", "duplicate_finding_ids"},
+		"additionalProperties": false,
+	}
 }
 
 func reportFindingSchema() map[string]any {
@@ -615,12 +634,109 @@ func (t *reportFindingTool) Call(ctx context.Context, args json.RawMessage, tool
 		}
 	}
 	if similar, serr := t.set.service.Store().FindSimilarFindings(ctx, finding.ID, 5); serr == nil && len(similar) > 0 {
-		output += "\nPossible duplicates (ask the operator to merge if confirmed):"
+		output += "\nPossible duplicate findings (same target/url/title). If you confirmed they share the same root cause, consolidate them now instead of leaving parallel rows:"
 		for _, item := range similar {
 			output += fmt.Sprintf("\n- %s [%s] %s", item.ID, item.Severity, item.Title)
 		}
+		output += fmt.Sprintf("\nIf confirmed, load it with ToolSearch(\"merge_findings\") if needed, then call merge_findings(primary_finding_id=<older_or_confirmed_id>, duplicate_finding_ids=[... including %s if it is the duplicate]).", finding.ID)
 	}
 	return &types.ToolResult{Output: output, ToolUseID: toolCtx.ToolUseId}, nil
+}
+
+func isMergeableFindingStatus(status string) bool {
+	switch strings.TrimSpace(status) {
+	case platform.FindingCandidate, platform.FindingOpen, platform.FindingConfirmed, platform.FindingRetest:
+		return true
+	default:
+		return false
+	}
+}
+
+type mergeFindingsTool struct {
+	*BaseTool
+	set *platformToolset
+}
+
+func (t *mergeFindingsTool) Call(ctx context.Context, args json.RawMessage, toolCtx *types.ToolContext, _ types.CanUseToolFunc, _ *types.Message, _ func(any)) (*types.ToolResult, error) {
+	if t == nil || t.set == nil || t.set.service == nil {
+		return nil, fmt.Errorf("workspace is not available")
+	}
+	var input struct {
+		PrimaryFindingID    string   `json:"primary_finding_id"`
+		DuplicateFindingIDs []string `json:"duplicate_finding_ids"`
+	}
+	if err := json.Unmarshal(args, &input); err != nil {
+		return nil, fmt.Errorf("invalid input: %w", err)
+	}
+	taskID, err := t.set.resolveTask("")
+	if err != nil {
+		return nil, err
+	}
+	store := t.set.service.Store()
+	primaryID := strings.TrimSpace(input.PrimaryFindingID)
+	if primaryID == "" {
+		return nil, fmt.Errorf("primary_finding_id is required")
+	}
+	primary, err := store.GetFinding(ctx, primaryID)
+	if err != nil {
+		return nil, fmt.Errorf("load primary finding %s: %w", primaryID, err)
+	}
+	if primary.TaskID != taskID {
+		return nil, fmt.Errorf("primary finding %s belongs to task %s, not the active task %s", primaryID, primary.TaskID, taskID)
+	}
+	if !isMergeableFindingStatus(primary.Status) {
+		return nil, fmt.Errorf("primary finding %s has status %q; only candidate/open/confirmed/retest findings can be merge targets", primaryID, primary.Status)
+	}
+	seen := map[string]bool{primaryID: true}
+	var duplicateIDs, skipped []string
+	for _, raw := range input.DuplicateFindingIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		finding, gerr := store.GetFinding(ctx, id)
+		if gerr != nil {
+			return nil, fmt.Errorf("load duplicate finding %s: %w", id, gerr)
+		}
+		if finding.TaskID != taskID {
+			return nil, fmt.Errorf("duplicate finding %s belongs to task %s, not the active task %s", id, finding.TaskID, taskID)
+		}
+		if finding.Status == platform.FindingDuplicate {
+			skipped = append(skipped, id+" (already duplicate)")
+			continue
+		}
+		if !isMergeableFindingStatus(finding.Status) {
+			return nil, fmt.Errorf("duplicate finding %s has status %q; only candidate/open/confirmed/retest findings can be merged", id, finding.Status)
+		}
+		if finding.Status == platform.FindingConfirmed && primary.Status == platform.FindingCandidate {
+			return nil, fmt.Errorf("refusing to merge confirmed finding %s into candidate primary %s; choose the confirmed finding as primary", id, primaryID)
+		}
+		duplicateIDs = append(duplicateIDs, id)
+	}
+	if len(duplicateIDs) == 0 {
+		msg := "No merge performed: no mergeable duplicate finding IDs were supplied"
+		if len(skipped) > 0 {
+			msg += " (skipped: " + strings.Join(skipped, ", ") + ")"
+		}
+		msg += "."
+		return &types.ToolResult{Output: msg, ToolUseID: toolUseID(toolCtx)}, nil
+	}
+	updated, merged, err := store.MergeFindings(ctx, primaryID, duplicateIDs)
+	if err != nil {
+		return nil, fmt.Errorf("merge findings: %w", err)
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "Merged %d duplicate finding(s) into %s (%s, status=%s, severity=%s).", merged, primaryID, updated.Title, updated.Status, updated.Severity)
+	if merged > 0 {
+		out.WriteString(" Duplicate rows now have status=duplicate and merged_into=" + primaryID + "; their evidence (legacy finding_id and evidence_links) moved to the primary.")
+	} else {
+		out.WriteString(" No rows changed (they may already be merged).")
+	}
+	if len(skipped) > 0 {
+		out.WriteString(" Skipped: " + strings.Join(skipped, ", ") + ".")
+	}
+	return &types.ToolResult{Output: out.String(), ToolUseID: toolUseID(toolCtx)}, nil
 }
 
 // candidateOracleNextStep tells the model how to advance a candidate that

@@ -1136,6 +1136,7 @@ func newRawHTTPRequestTool(set *platformToolset) *rawHTTPRequestTool {
 			"timeout_seconds":       map[string]any{"type": "integer", "description": "socket timeout in seconds (default 20, max 60)"},
 			"insecure":              map[string]any{"type": "boolean", "description": "skip TLS certificate verification for lab targets (default true)"},
 			"update_content_length": map[string]any{"type": "boolean", "description": "auto-compute Content-Length when body is non-empty (default true)"},
+			"force_retest":          map[string]any{"type": "boolean", "description": "bypass the recent-duplicate GET/HEAD preflight and send a fresh request; use only for retests after a state change or when fresh evidence is explicitly required"},
 		},
 		"required":             []string{"url"},
 		"additionalProperties": false,
@@ -1168,6 +1169,7 @@ func (t *rawHTTPRequestTool) Call(ctx context.Context, args json.RawMessage, too
 		TimeoutSeconds      int               `json:"timeout_seconds"`
 		Insecure            *bool             `json:"insecure"`
 		UpdateContentLength *bool             `json:"update_content_length"`
+		ForceRetest         bool              `json:"force_retest"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.DisallowUnknownFields()
@@ -1198,6 +1200,7 @@ func (t *rawHTTPRequestTool) Call(ctx context.Context, args json.RawMessage, too
 		return nil, err
 	}
 
+	explicitHeaders := len(in.Headers) > 0
 	headers, identityRole, err := resolveRoleHeadersForSecOps(ctx, store, task.ID, in.Role, in.Headers)
 	if err != nil {
 		return nil, err
@@ -1242,6 +1245,15 @@ func (t *rawHTTPRequestTool) Call(ctx context.Context, args json.RawMessage, too
 	updateCL := true
 	if in.UpdateContentLength != nil {
 		updateCL = *in.UpdateContentLength
+	}
+	if !in.ForceRetest && !explicitHeaders && strings.TrimSpace(in.RawPath) == "" &&
+		strings.TrimSpace(in.MutatorID) == "" && strings.TrimSpace(in.ProxyProfile) == "" &&
+		strings.TrimSpace(in.ProxyURL) == "" && strings.TrimSpace(body) == "" &&
+		(method == http.MethodGet || method == http.MethodHead) {
+		wireURL := parts.Scheme + "://" + parts.Authority + reqTarget
+		if recent, age, ok := recentDuplicateGET(ctx, store, task.ID, method, wireURL, identityRole); ok {
+			return &types.ToolResult{Output: formatRawDuplicateReuse(*recent, age), ToolUseID: toolUseID(toolCtx)}, nil
+		}
 	}
 	wireReq, wireHdrs, err := buildRawHTTP11RequestBytes(method, reqTarget, parts.Authority, headers, body, updateCL)
 	if err != nil {

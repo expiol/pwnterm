@@ -1065,6 +1065,9 @@ func (a *App) dynamicContextSections() []string {
 	if coverage := a.coverageMemorySection(context.Background()); coverage != "" {
 		sections = append(sections, coverage)
 	}
+	if wafPressure := a.wafPressureSection(context.Background()); wafPressure != "" {
+		sections = append(sections, wafPressure)
+	}
 	if fleetRoster != "" {
 		sections = append(sections, fleetRoster)
 	}

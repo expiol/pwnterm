@@ -28,7 +28,7 @@ const ToolSearchName = "ToolSearch"
 // budget asserted in bughunt_playbooks_test.go.
 const playbookToolSearchHint = ` For PwnTerm skill playbooks (bug-hunt: BOLA/IDOR, auth-boundary, SSRF, SQLi, XSS, upload/path, JWT, GraphQL, race, backup, LLM/prompt injection, AD Kerberos/ADCS, Linux privesc, Cloud/K8s IAM), search "skill" to load the Skill tool, then call it with the skill name.`
 
-const descToolSearch = `Load specialized deferred tools on demand before calling them (loaded schemas stay active for this session). Covers HTTP & protocol probes (http_request, raw_http_request, http_race_probe, request_mutator incl. built-in waf_bypass transforms, ws_probe, oast_allocate, oast_poll), authz/session/graph (upsert_identity, identity_session, traffic_search with traffic_id detail, traffic_replay_matrix, id_flow_graph, run_oracle, attack_paths, propose_hypothesis, update_hypothesis, list_hypotheses), recon/audit/intel (js_recon, openapi_diff, code_route_recon, vuln_intel, ad_triage, cloud_audit, bin_triage, sync_recon), findings/evidence/sessions (report_finding, record_evidence, record_fact, record_retest, list_findings, read_artifact_slice, session_open, session_send, manage_criteria, memory_note, record_graph_edge, TaskGet, TaskList, TaskKill, EnterPlanMode), plus tool_catalog, tool_install, plugin_install and MCP tools.`
+const descToolSearch = `Load specialized deferred tools on demand before calling them (loaded schemas stay active for this session). Covers HTTP & protocol probes (http_request, raw_http_request, http_race_probe, request_mutator incl. built-in waf_bypass transforms, ws_probe, oast_allocate, oast_poll), authz/session/graph (upsert_identity, identity_session, traffic_search with traffic_id detail, traffic_replay_matrix, id_flow_graph, run_oracle, attack_paths, propose_hypothesis, update_hypothesis, list_hypotheses), recon/audit/intel (js_recon, openapi_diff, code_route_recon, vuln_intel, ad_triage, cloud_audit, bin_triage, sync_recon), findings/evidence/sessions (report_finding, merge_findings, record_evidence, record_fact, record_retest, list_findings, read_artifact_slice, session_open, session_send, manage_criteria, memory_note, record_graph_edge, TaskGet, TaskList, TaskKill, EnterPlanMode), plus tool_catalog, tool_install, plugin_install and MCP tools.`
 
 var defaultResidentTools = map[string]bool{
 	"Bash":                 true,
@@ -490,6 +490,7 @@ var toolSearchAliases = map[string][]string{
 	"upsert_identity":       {"identity", "identities", "token", "session", "cookie", "bearer", "role", "credential", "auth"},
 	"list_identities":       {"identity", "identities", "token", "role", "credential", "auth"},
 	"report_finding":        {"finding", "findings", "vulnerability", "report", "issue", "evidence"},
+	"merge_findings":        {"merge", "duplicate", "duplicates", "dedupe", "consolidate", "findings", "finding"},
 	"list_findings":         {"finding", "findings", "vulnerability", "report", "issue"},
 	"list_assets":           {"asset", "assets", "surface", "target", "host", "port", "url", "inventory"},
 	"insert_assets":         {"asset", "assets", "surface", "target", "host", "port", "url", "inventory"},

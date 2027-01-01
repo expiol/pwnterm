@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Older releases (`1.1.6` and earlier) are documented on [GitHub Releases](https://github.com/expiol/pwnterm/releases).
 
+## [3.16.0] - 2027-01-01
+
+### Added
+
+- Duplicate-probe preflight for `http_request` and `raw_http_request`: an identical unauthenticated GET/HEAD already captured on the same task within 5 minutes is reused instead of re-sent when the request has no caller-supplied headers, body, mutator, proxy, redirect-following or raw-path override. The tool returns the recorded status/headers/body plus the existing `traffic_id`; `force_retest=true` explicitly bypasses the preflight for state-change retests.
+- `merge_findings` platform tool: consolidate same-task duplicate findings by ID. Duplicates become `status=duplicate` with `merged_into=primary`; evidence (legacy `finding_id` and modern `evidence_links`) moves to the primary; cross-task merges, terminal findings and merging a confirmed finding into a candidate primary are rejected. Reported duplicate hints now point agents at ToolSearch + `merge_findings`.
+- Live "Shared Task WAF Pressure" tail section: aggregates the task's last 10 minutes of HTTP outcomes across concurrent runs and warns when WAF punishment headers, root-path blocks or a 60%+ 403/405/429 block storm is present, so parallel runs pause low-value probes instead of burning time in an IP-wide penalty window.
+- Tests for duplicate GET/HEAD reuse + force retest + header/redacted-URL safety, raw HTTP reuse, finding merge evidence-link migration, merge-tool guards, terminal run subtype persistence, WAF pressure aggregation/rendering, and updated tool inventory.
+
+### Changed
+
+- `MergeFindings` now reparents and deduplicates modern `evidence_links` rows (and refreshes affected evidence documents) instead of only the legacy `evidence.finding_id` column.
+- Terminal non-error result subtypes (`refused`, `blocked`, `needs_operator`, `interrupted`) are mapped to their run statuses before the goal gate runs; run history no longer rewrites a provider content-filter refusal to plain `partial`.
+
+### Fixed
+
+- Duplicate findings created by concurrent agents no longer lose their proof links when merged; lab concurrency produced three findings for the same `/{percent-encoded}flag` exchange before this fix.
+- Persisted refusal subtype now matches the headless result, preserving refusal analytics under an unverified goal gate.
+
+### Verification
+
+- Local v3.16.0 gates: `go test ./... -count=1`, `go vet ./...`, `golangci-lint run ./cmd/... ./internal/...`, and `go test -race ./internal/cli ./internal/platform ./internal/tools ./internal/query` all pass; `pwnterm-eval` non-live suite passes on the v3.16.0 binary.
+- Live v3.15.0 concurrency wave (no `--max-turns` or token budget): 32 concurrent runs (24 real SRC + 4 lab + 4 local smoke), peak 32 run/API concurrency, 767 model requests, 40.1M prompt tokens, 82.5% cache hit, 734 HTTP probes, 0 trace errors/retries, 30 success + 2 provider `content_filter` refusals.
+- Trace evidence for the changes: 231/734 new traffic rows were exact duplicates (158 unauthenticated GET/HEAD repeats fell inside a 300 s window); PWN-23 logged 137 `Punish-Loc` WAF blocks and 36 root-path 405s, PWN-40 logged 157 405s across the wave; context reached 145,978 prompt tokens without overflow or compaction (DeepSeek 1M window), and 24/32 runs explicitly used the Run Clock/time box to converge.
+
 ## [3.15.0] - 2026-12-31
 
 ### Added

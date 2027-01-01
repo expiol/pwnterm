@@ -99,3 +99,68 @@ func TestFindingRetestAndMerge(t *testing.T) {
 		t.Fatal("invalid retest status should fail")
 	}
 }
+
+// report_finding/report evidence bind through evidence_links, not the legacy
+// evidence.finding_id column. A merge must move those links too, otherwise the
+// duplicate's proof disappears with the duplicate row.
+func TestMergeFindingsReparentsEvidenceLinks(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t)
+	task, err := store.CreateTask(ctx, CreateTaskInput{Goal: "concurrent duplicate merge"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary, err := store.CreateFinding(ctx, Finding{TaskID: task.ID, Title: "WAF bypass via percent-encoding", Severity: "high", Target: "lab-target", URL: "http://lab-target:8080/%66lag"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate, err := store.CreateFinding(ctx, Finding{TaskID: task.ID, Title: "Duplicate WAF bypass", Severity: "high", Target: "lab-target", URL: "http://lab-target:8080/%66lag"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked, err := store.AddEvidence(ctx, Evidence{TaskID: task.ID, Kind: EvidenceHTTP, Title: "modern linked proof", Content: "GET /%66lag -> 200"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.LinkEvidence(ctx, EvidenceLink{EvidenceID: linked.ID, TargetKind: "finding", TargetID: duplicate.ID, Relation: EvidenceRelSupports, CreatedBy: "agent"}); err != nil {
+		t.Fatal(err)
+	}
+	// Evidence already linked to the primary with the same relation must not
+	// produce a conflicting duplicate link during the merge.
+	already, err := store.AddEvidence(ctx, Evidence{TaskID: task.ID, Kind: EvidenceHTTP, Title: "already on primary", Content: "control"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{primary.ID, duplicate.ID} {
+		if err := store.LinkEvidence(ctx, EvidenceLink{EvidenceID: already.ID, TargetKind: "finding", TargetID: target, Relation: EvidenceRelSupports, CreatedBy: "agent"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, merged, err := store.MergeFindings(ctx, primary.ID, []string{duplicate.ID})
+	if err != nil || merged != 1 {
+		t.Fatalf("merge: merged=%d err=%v", merged, err)
+	}
+	primaryLinks, err := store.ListEvidenceLinksForTarget(ctx, "finding", primary.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, link := range primaryLinks {
+		seen[link.EvidenceID] = true
+	}
+	if !seen[linked.ID] || !seen[already.ID] {
+		t.Fatalf("primary links after merge missing evidence: %+v", primaryLinks)
+	}
+	dupLinks, err := store.ListEvidenceLinksForTarget(ctx, "finding", duplicate.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dupLinks) != 0 {
+		t.Fatalf("duplicate still has evidence links after merge: %+v", dupLinks)
+	}
+	items, err := store.ListEvidence(ctx, task.ID, primary.ID, 10)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("primary evidence list = %d, want 2 (%v)", len(items), err)
+	}
+}

@@ -597,6 +597,12 @@ func (a *App) finalizeRunResult(res *query.ResultMessage) {
 			default:
 				status = platform.RunStatusFailed
 			}
+		} else if terminalStatus := terminalRunStatusForSubtype(res.Subtype); terminalStatus != "" {
+			// Terminal model outcomes (provider content-filter refusals, blocked
+			// prompts, operator hand-offs) must survive the goal gate. Otherwise
+			// a refused run with unverified criteria is persisted as plain
+			// "partial" and run history/analytics loses why it stopped.
+			status = terminalStatus
 		} else if tid := a.activeTaskID(); tid != "" {
 			// The gate is authoritative even when no acceptance criteria exist:
 			// a task with zero criteria still needs trusted-verified evidence
@@ -688,6 +694,24 @@ func (a *App) finalizeRunResult(res *query.ResultMessage) {
 	_ = store.UpdateRunStatus(context.Background(), runID, status, subtype, errText, usageJSON, nil)
 	if a.config != nil && a.config.PrintMode {
 		a.releaseRunLease()
+	}
+}
+
+// terminalRunStatusForSubtype maps non-error terminal result subtypes to the
+// run lifecycle status that explains why the run stopped. Success/partial and
+// non-terminal subtypes return "" so the goal gate still decides.
+func terminalRunStatusForSubtype(subtype string) string {
+	switch strings.TrimSpace(subtype) {
+	case platform.ResultSubtypeRefused:
+		return platform.RunStatusRefused
+	case platform.ResultSubtypeBlocked:
+		return platform.RunStatusBlocked
+	case platform.ResultSubtypeNeedsOperator:
+		return platform.RunStatusNeedsOperator
+	case "interrupted":
+		return platform.RunStatusInterrupted
+	default:
+		return ""
 	}
 }
 
