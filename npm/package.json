@@ -1,6 +1,6 @@
 {
   "name": "pwnterm",
-  "version": "3.15.0",
+  "version": "3.16.0",
   "description": "Security-native CLI red-team agent with hybrid SQLite + JSONL/asciinema engagement memory, 83 on-demand tools, default OPSEC tradecraft, 4-zone attack topology UI, and 7 verification oracles",
   "license": "MIT",
   "bin": {
